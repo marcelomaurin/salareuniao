@@ -2,17 +2,17 @@
 declare(strict_types=1);
 
 require __DIR__ . '/lib/bootstrap.php';
+require_once __DIR__ . '/lib/recordings.php';
 $user = require_login();
 $id = (int)($_GET['id'] ?? 0);
 
-if ($user['role'] === 'admin') {
-    $st = $pdo->prepare('SELECT r.*, u.name owner_name FROM rooms r JOIN users u ON u.id=r.owner_user_id WHERE r.id=? LIMIT 1');
-    $st->execute([$id]);
-} else {
-    $st = $pdo->prepare('SELECT r.*, u.name owner_name FROM rooms r JOIN users u ON u.id=r.owner_user_id WHERE r.id=? AND r.owner_user_id=? LIMIT 1');
-    $st->execute([$id, $user['id']]);
-}
+// Administrador do sistema, dono da sala ou administrador da sala (room_admins)
+$st = $pdo->prepare('SELECT r.*, u.name owner_name FROM rooms r JOIN users u ON u.id=r.owner_user_id WHERE r.id=? LIMIT 1');
+$st->execute([$id]);
 $room = $st->fetch();
+if ($room && !is_room_admin($pdo, $user, $id, (int)$room['owner_user_id'])) {
+    $room = false;
+}
 if (!$room) {
     http_response_code(404);
     exit('Sala não encontrada.');
@@ -22,12 +22,16 @@ $msg = $pdo->prepare('SELECT id, display_name, message, created_at FROM room_mes
 $msg->execute([$id]);
 $messages = $msg->fetchAll();
 
+$secondsExpr = db_is_pgsql($pdo)
+    ? 'CAST(EXTRACT(EPOCH FROM (NOW() - a.joined_at)) AS INTEGER)'
+    : 'TIMESTAMPDIFF(SECOND, a.joined_at, NOW())';
+
 $participants = $pdo->prepare("
     SELECT i.id, i.display_name, i.email, i.status, i.requested_at, i.approved_at,
            COUNT(a.id) sessions,
            MIN(a.joined_at) first_join,
            MAX(COALESCE(a.left_at, NOW())) last_leave,
-           COALESCE(SUM(COALESCE(a.duration_seconds, TIMESTAMPDIFF(SECOND, a.joined_at, NOW()))), 0) total_seconds
+           COALESCE(SUM(COALESCE(a.duration_seconds, $secondsExpr)), 0) total_seconds
     FROM room_invites i
     LEFT JOIN room_attendance a ON a.room_id=i.room_id AND a.participant_key=i.participant_key
     WHERE i.room_id=?
@@ -38,14 +42,23 @@ $participants->execute([$id]);
 $participants = $participants->fetchAll();
 
 $sessions = $pdo->prepare("
-    SELECT display_name, joined_at, left_at,
-           COALESCE(duration_seconds, TIMESTAMPDIFF(SECOND, joined_at, NOW())) duration_seconds
-    FROM room_attendance
-    WHERE room_id=?
-    ORDER BY joined_at DESC
+    SELECT a.display_name, a.joined_at, a.left_at,
+           COALESCE(a.duration_seconds, $secondsExpr) duration_seconds
+    FROM room_attendance a
+    WHERE a.room_id=?
+    ORDER BY a.joined_at DESC
 ");
 $sessions->execute([$id]);
 $sessions = $sessions->fetchAll();
+
+$recordings = recordings_list($pdo, $id);
+$recStatusLabel = [
+    'recording'  => 'Gravando',
+    'processing' => 'Convertendo',
+    'pending'    => 'Aguardando ffmpeg',
+    'ready'      => 'MP4 pronto',
+    'failed'     => 'Falhou',
+];
 
 function duration_text(int $seconds): string {
     $h = intdiv($seconds, 3600);
@@ -95,14 +108,14 @@ function duration_text(int $seconds): string {
       background: rgba(255, 255, 255, 0.03);
     }
   </style>
-</head>
+<?= site_head_tags() ?></head>
 <body>
 
   <!-- Topbar -->
   <header class="sr-topbar">
     <div class="sr-topbar-inner">
       <div class="sr-brand">
-        <div class="sr-brand-logo">M</div>
+        <?= site_logo_html() ?>
         <div class="sr-brand-title">Histórico de Presenças &bull; <span style="font-weight: 400; color: var(--primary);"><?=e($room['name'])?></span></div>
       </div>
       <div class="sr-nav-links">
@@ -187,6 +200,70 @@ function duration_text(int $seconds): string {
           <?php endif; ?>
         </tbody>
       </table>
+    </div>
+
+    <!-- Gravações da Reunião (MP4) -->
+    <div class="sr-card" id="gravacoes" style="margin-bottom: 24px; overflow-x: auto;">
+      <h2 style="font-size: 1.25rem;">🎥 Gravações da Reunião (<?=count($recordings)?>)</h2>
+      <?php if (empty($recordings)): ?>
+        <p style="color: var(--text-muted); font-size: 0.9rem; margin-top: 10px;">Nenhuma gravação. Na sala, o administrador usa o menu de ações &rarr; <strong>⏺ Gravar reunião (MP4)</strong>.</p>
+      <?php else: ?>
+        <table class="sr-table">
+          <thead>
+            <tr>
+              <th>Início</th>
+              <th>Gravado por</th>
+              <th>Duração</th>
+              <th>Tamanho</th>
+              <th>Status</th>
+              <th>Ações</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($recordings as $rec): ?>
+              <?php $rid = (int)$rec['id']; $ready = $rec['status'] === 'ready' && !empty($rec['file_name']); ?>
+              <tr>
+                <td><?=e(date('d/m/Y H:i:s', strtotime((string)$rec['started_at'])))?></td>
+                <td><?=e((string)$rec['display_name'])?></td>
+                <td><?=e(recordings_duration_text((int)$rec['duration_seconds']))?></td>
+                <td><?=e(recordings_size_text((int)$rec['file_size']))?></td>
+                <td>
+                  <span class="sr-badge sr-badge-open" style="font-size: 9px;"><?=e($recStatusLabel[$rec['status']] ?? (string)$rec['status'])?></span>
+                  <?php if (!empty($rec['error_message'])): ?>
+                    <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px; max-width: 320px;"><?=e((string)$rec['error_message'])?></div>
+                  <?php endif; ?>
+                </td>
+                <td style="white-space: nowrap;">
+                  <?php if ($ready): ?>
+                    <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" onclick="var p=document.getElementById('recPlayer<?=$rid?>');p.style.display=p.style.display==='none'?'table-row':'none';">▶ Assistir</button>
+                    <a class="sr-btn sr-btn-secondary sr-btn-sm" href="recording_file.php?id=<?=$rid?>&amp;download=1">⬇ Baixar MP4</a>
+                  <?php elseif ($rec['status'] !== 'processing' || strtotime((string)($rec['ended_at'] ?? $rec['started_at'])) < time() - 1800): ?>
+                    <form method="post" action="recording_file.php" style="display:inline;">
+                      <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
+                      <input type="hidden" name="id" value="<?=$rid?>">
+                      <input type="hidden" name="action" value="convert">
+                      <button type="submit" class="sr-btn sr-btn-secondary sr-btn-sm"><?=$rec['status'] === 'recording' ? 'Finalizar e converter' : 'Converter para MP4'?></button>
+                    </form>
+                  <?php endif; ?>
+                  <form method="post" action="recording_file.php" style="display:inline;" onsubmit="return confirm('Excluir esta gravação definitivamente?');">
+                    <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
+                    <input type="hidden" name="id" value="<?=$rid?>">
+                    <input type="hidden" name="action" value="delete">
+                    <button type="submit" class="sr-btn sr-btn-secondary sr-btn-sm">🗑</button>
+                  </form>
+                </td>
+              </tr>
+              <?php if ($ready): ?>
+                <tr id="recPlayer<?=$rid?>" style="display: none;">
+                  <td colspan="6">
+                    <video controls preload="none" style="width: 100%; max-height: 520px; background: #000; border-radius: 8px;" src="recording_file.php?id=<?=$rid?>"></video>
+                  </td>
+                </tr>
+              <?php endif; ?>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      <?php endif; ?>
     </div>
 
     <!-- Histórico de Mensagens de Chat -->

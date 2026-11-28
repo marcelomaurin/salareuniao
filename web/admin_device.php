@@ -1,5 +1,6 @@
 <?php
 require __DIR__.'/lib/bootstrap.php';
+require_once __DIR__.'/lib/admin_layout.php';
 $admin=require_admin();
 
 $id=(int)($_GET['id']??$_POST['id']??0);
@@ -8,8 +9,9 @@ if($id<=0){http_response_code(400);exit('ID inválido.');}
 $message='';$error='';
 
 function load_device(PDO $pdo,int $id): ?array {
+    $ago90s=db_ago_expr($pdo,90,'SECOND');
     $q=$pdo->prepare("SELECT d.*,r.name room_name,r.status room_status,
-      (d.last_seen_at IS NOT NULL AND d.last_seen_at>=DATE_SUB(NOW(),INTERVAL 90 SECOND)) online
+      (d.last_seen_at IS NOT NULL AND d.last_seen_at>=$ago90s) online
       FROM devices d
       LEFT JOIN rooms r ON r.id=d.room_id
       WHERE d.id=? LIMIT 1");
@@ -49,7 +51,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
             $message='Token rotacionado. Novo token: '.$issuedToken;
         }elseif($action==='toggle'){
             $active=!empty($_POST['active'])?1:0;
-            $pdo->prepare("UPDATE devices SET active=?,status=IF(?=1,status,'offline') WHERE id=?")
+            $pdo->prepare("UPDATE devices SET active=?,status=CASE WHEN ?=1 THEN status ELSE 'offline' END WHERE id=?")
                 ->execute([$active,$active,$id]);
             audit_log('device.toggle_active','device',$id,['active'=>(bool)$active]);
             $message=$active?'Dispositivo ativado.':'Dispositivo desativado.';
@@ -88,35 +90,7 @@ function pretty_json($value): string {
     return json_encode($value,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)?:'-';
 }
 ?>
-<!doctype html>
-<html lang="pt-BR">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title><?=e($device['name'])?> - Dispositivo</title>
-<style>
-body{font-family:Arial,sans-serif;margin:24px;background:#f5f7fa;color:#1f2937}
-.top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:18px 0}
-.card,.panel{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:16px}
-.card strong{display:block;font-size:22px;margin-top:5px}
-.panel{margin:16px 0;overflow:auto}
-.ok{background:#dcfce7;padding:10px;border-radius:8px}.err{background:#fee2e2;padding:10px;border-radius:8px}
-.online{color:#15803d;font-weight:bold}.offline{color:#b91c1c;font-weight:bold}.muted{color:#6b7280;font-size:13px}
-table{border-collapse:collapse;width:100%;min-width:900px}th,td{padding:9px;border-bottom:1px solid #eee;text-align:left;vertical-align:top}th{background:#f9fafb}
-pre{white-space:pre-wrap;word-break:break-word;font-size:12px;margin:0}
-form.inline{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
-input,select,button{padding:8px}.status-pending{color:#92400e}.status-delivered{color:#1d4ed8}.status-acked{color:#15803d}.status-failed{color:#b91c1c}
-</style>
-</head>
-<body>
-<div class="top">
-  <div>
-    <h1><?=e($device['name'])?></h1>
-    <div class="muted">UID <?=e($device['device_uid'])?> · <?=e($device['type'])?></div>
-  </div>
-  <div><a href="admin_devices.php">Voltar aos dispositivos</a> · <a href="admin_firmware.php">Firmware</a> · <a href="admin.php">Administração</a></div>
-</div>
+<?php admin_layout_start((string)$device['name'],'admin_devices.php',$admin,'UID '.$device['device_uid'].' · '.$device['type'],['admin_devices.php'=>'← Voltar aos dispositivos','admin_firmware.php'=>'💾 Firmware'],'Dispositivo'); ?>
 
 <?php if($message):?><p class="ok"><?=e($message)?></p><?php endif;?>
 <?php if($error):?><p class="err"><?=e($error)?></p><?php endif;?>
@@ -219,5 +193,4 @@ input,select,button{padding:8px}.status-pending{color:#92400e}.status-delivered{
 </tbody>
 </table>
 </div>
-</body>
-</html>
+<?php admin_layout_end(); ?>

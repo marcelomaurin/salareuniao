@@ -144,7 +144,7 @@ if ($canAdmit && empty($runtimeState['active_presenter_key'])) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title><?=e($me['room_name'])?> - Maurinsoft Sala Reunião</title>
+  <title><?=e($me['room_name'])?> - <?= e(site_name()) ?></title>
   <link rel="stylesheet" href="assets/css/salareuniao.css?v=20260919_3">
   <style>
     :root {
@@ -1984,13 +1984,13 @@ if ($canAdmit && empty($runtimeState['active_presenter_key'])) {
     }
 
 </style>
-</head>
+<?= site_head_tags() ?></head>
 <body>
 
   <!-- Top Navigation Bar - Microsoft Teams Style -->
   <header class="room-header">
     <div class="room-info">
-      <div class="sr-brand-logo" style="width: 32px; height: 32px; font-size: 15px; border-radius: 8px;">M</div>
+      <?= site_logo_html('width: 32px; height: 32px; font-size: 15px; border-radius: 8px;') ?>
       <div>
         <div class="room-title"><?=e($me['room_name'])?></div>
         <small id="status" style="color: var(--text-muted, #94a3b8); font-size: 0.76rem;">Conectado</small>
@@ -2227,7 +2227,7 @@ if ($isLocalPresenter) {
         <div class="chatWrap">
           <div class="chatMessages" id="chatMessages">
             <div class="chatMsg" style="background: rgba(0, 210, 255, 0.08); border: 1px dashed rgba(0, 210, 255, 0.2);">
-              <div class="chatMeta">Sistema Maurinsoft</div>
+              <div class="chatMeta">Sistema <?= e(site_brand()) ?></div>
               <div class="chatText">Bem-vindo(a) à sala de reunião criptografada ponta-a-ponta. As mensagens enviadas aqui são visíveis para todos os participantes da sessão.</div>
             </div>
           </div>
@@ -2400,6 +2400,12 @@ if ($isLocalPresenter) {
         copyInvite();
       } else if (action === 'screen') {
         if (window.MeetingMedia) window.MeetingMedia.toggleScreen();
+      } else if (action === 'testcall') {
+        if (window.MeetingTestCall) window.MeetingTestCall.toggle();
+      } else if (action === 'host') {
+        if (window.HostPanel) window.HostPanel.open();
+      } else if (action === 'endroom') {
+        if (window.HostPanel) window.HostPanel.endRoom();
       }
     }
 
@@ -2564,6 +2570,7 @@ if ($isLocalPresenter) {
   <script src="assets/js/meeting/presentation.js?v=20261003_40"></script>
   <script src="assets/js/meeting/files.js?v=20261003_40"></script>
   <script src="assets/js/meeting/chat.js?v=20261003_40"></script>
+  <script src="assets/js/meeting/testcall.js?v=20261128_01"></script>
   <script src="assets/js/meeting/diagnostics.js?v=20261003_40"></script>
   <script src="assets/js/meeting/meeting.js?v=20261003_40"></script>
 
@@ -2614,7 +2621,131 @@ if ($isLocalPresenter) {
     <button type="button" class="actions-menu-item" onclick="onActionMenuItem('screen')">
       <span>🖥 Compartilhar Tela</span>
     </button>
+    <button type="button" class="actions-menu-item" onclick="onActionMenuItem('testcall')">
+      <span>📞 Ligar para o Número de Teste</span>
+    </button>
+    <?php if ($canAdmit): ?>
+    <button type="button" class="actions-menu-item" onclick="onActionMenuItem('host')">
+      <span>🛡️ Convites e acesso</span>
+    </button>
+    <button type="button" class="actions-menu-item" onclick="onActionMenuItem('endroom')" style="color: #fca5a5;">
+      <span>⛔ Encerrar sala para todos</span>
+    </button>
+    <?php endif; ?>
   </div>
+
+  <?php if ($canAdmit): ?>
+  <!-- Painel do administrador da sala: convites, acesso e encerramento -->
+  <style>
+    #hostDialog { position: fixed; inset: 0; margin: auto; height: fit-content; z-index: 10050; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); border: 1px solid var(--border-glass, rgba(255,255,255,.12)); border-radius: 14px; background: #0f172a; color: #e2e8f0; padding: 0; }
+    #hostDialog::backdrop { background: rgba(2, 6, 23, .7); }
+    #hostDialog .hd-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid rgba(255,255,255,.08); }
+    #hostDialog .hd-body { padding: 16px 20px; overflow-y: auto; max-height: calc(100vh - 140px); display: flex; flex-direction: column; gap: 18px; }
+    #hostDialog h4 { margin: 0 0 8px; font-size: .9rem; color: #fff; }
+    #hostDialog .hd-muted { color: #94a3b8; font-size: .8rem; }
+    #hostDialog textarea { width: 100%; box-sizing: border-box; min-height: 64px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.12); border-radius: 8px; color: #fff; padding: 8px 10px; font: inherit; font-size: .86rem; }
+    #hostDialog .hd-vis { display: flex; gap: 8px; }
+    #hostDialog .hd-vis label { flex: 1; display: flex; gap: 8px; align-items: flex-start; padding: 10px; border: 1px solid rgba(255,255,255,.1); border-radius: 10px; cursor: pointer; font-size: .82rem; }
+    #hostDialog .hd-vis label.on { border-color: var(--primary, #00d2ff); background: rgba(0,210,255,.07); }
+    #hostDialog .hd-inv { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,.06); font-size: .84rem; }
+    #hostDialog .hd-inv .hd-email { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #hostDialog .hd-st { font-size: .72rem; padding: 2px 8px; border-radius: 10px; background: rgba(148,163,184,.15); color: #cbd5e1; white-space: nowrap; }
+    #hostDialog .hd-st.approved { background: rgba(16,185,129,.15); color: #6ee7b7; }
+    #hostDialog .hd-st.waiting { background: rgba(245,158,11,.15); color: #fcd34d; }
+    #hostDialog .hd-st.rejected { background: rgba(239,68,68,.15); color: #fca5a5; }
+    #hostDialog .hd-danger { border-top: 1px solid rgba(255,255,255,.08); padding-top: 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  </style>
+  <dialog id="hostDialog">
+    <div class="hd-head">
+      <strong>🛡️ Convites e acesso</strong>
+      <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" onclick="document.getElementById('hostDialog').close()">✕</button>
+    </div>
+    <div class="hd-body">
+      <div>
+        <h4>Quem pode entrar</h4>
+        <div class="hd-vis">
+          <label id="hdVisPublic"><input type="radio" name="hdVis" value="public" onchange="HostPanel.setVisibility('public')"> <span><strong>Pública</strong><br><span class="hd-muted">Qualquer pessoa com o link entra direto; usuários do site veem e entram pela tela inicial.</span></span></label>
+          <label id="hdVisPrivate"><input type="radio" name="hdVis" value="private" onchange="HostPanel.setVisibility('private')"> <span><strong>Privada</strong><br><span class="hd-muted">Usuários veem a sala, mas só entram por convite, com sua aprovação.</span></span></label>
+        </div>
+      </div>
+      <div>
+        <h4>Enviar convites</h4>
+        <textarea id="hdEmails" placeholder="E-mails separados por vírgula ou linha"></textarea>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px;">
+          <span id="hdInviteMsg" class="hd-muted"></span>
+          <button type="button" class="sr-btn sr-btn-primary sr-btn-sm" onclick="HostPanel.invite()">✉️ Enviar convites</button>
+        </div>
+      </div>
+      <div>
+        <h4>Convites da sala</h4>
+        <div id="hdInvites" class="hd-muted">Carregando…</div>
+      </div>
+      <div class="hd-danger">
+        <span class="hd-muted">Encerrar desconecta todos e fecha a sala.</span>
+        <button type="button" class="sr-btn sr-btn-danger sr-btn-sm" onclick="HostPanel.endRoom()">⛔ Encerrar sala</button>
+      </div>
+    </div>
+  </dialog>
+  <script>
+    window.HostPanel = (function () {
+      const statusLabel = { invited: 'Convidado', waiting: 'Na espera', approved: 'Autorizado', rejected: 'Revogado', left: 'Saiu' };
+      function esc(t) { const d = document.createElement('div'); d.textContent = t == null ? '' : String(t); return d.innerHTML; }
+      async function call(action, extra) {
+        const r = await fetch('api/room_host.php', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(Object.assign({ token: window.MEETING_CONFIG.TOKEN, action: action }, extra || {})) });
+        const d = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+        if (!d.ok) throw new Error(d.error || 'erro');
+        return d;
+      }
+      function renderVis(v) {
+        document.querySelectorAll('input[name=hdVis]').forEach(i => { i.checked = (i.value === v); });
+        document.getElementById('hdVisPublic').classList.toggle('on', v === 'public');
+        document.getElementById('hdVisPrivate').classList.toggle('on', v === 'private');
+      }
+      async function load() {
+        const box = document.getElementById('hdInvites');
+        try {
+          const d = await call('list');
+          renderVis(d.room.visibility);
+          if (!d.invites.length) { box.innerHTML = 'Nenhum convite por e-mail ainda.'; return; }
+          box.innerHTML = d.invites.map(i => '<div class="hd-inv"><span class="hd-email" title="' + esc(i.email) + '">' + esc(i.name ? i.name + ' · ' + i.email : i.email) + '</span>'
+            + '<span class="hd-st ' + esc(i.status) + '">' + esc(statusLabel[i.status] || i.status) + '</span>'
+            + (i.is_host || i.status === 'rejected' ? '' : '<button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" style="color:#fca5a5" onclick="HostPanel.revoke(' + i.id + ')">Revogar</button>')
+            + '</div>').join('');
+        } catch (e) { box.textContent = 'Não foi possível carregar os convites (' + e.message + ').'; }
+      }
+      return {
+        open() { document.getElementById('hostDialog').showModal(); load(); },
+        async setVisibility(v) {
+          try { await call('visibility', { visibility: v }); renderVis(v); if (typeof showToast === 'function') showToast(v === 'public' ? 'Sala agora é pública.' : 'Sala agora é privada.'); }
+          catch (e) { alert('Não foi possível alterar: ' + e.message); load(); }
+        },
+        async invite() {
+          const ta = document.getElementById('hdEmails'), msg = document.getElementById('hdInviteMsg');
+          if (!ta.value.trim()) { ta.focus(); return; }
+          msg.textContent = 'Enviando…';
+          try {
+            const d = await call('invite', { emails: ta.value });
+            msg.textContent = d.added + ' convite(s) enviado(s)' + (d.skipped.length ? ', ' + d.skipped.length + ' ignorado(s) (inválido ou já convidado)' : '') + '.';
+            ta.value = ''; load();
+          } catch (e) { msg.textContent = 'Erro: ' + e.message; }
+        },
+        async revoke(id) {
+          if (!confirm('Revogar este convite? Se a pessoa estiver na sala, ela será desconectada.')) return;
+          try { await call('revoke', { invite_id: id }); load(); } catch (e) { alert('Não foi possível revogar: ' + e.message); }
+        },
+        async endRoom() {
+          if (!confirm('Encerrar a sala para todos os participantes?')) return;
+          try {
+            await call('close');
+            if (window.MeetingApp) { try { await window.MeetingApp.leaveRoom(false); } catch (e) {} }
+            window.location.href = 'index.php';
+          } catch (e) { alert('Não foi possível encerrar: ' + e.message); }
+        }
+      };
+    })();
+  </script>
+  <?php endif; ?>
 
 
   <!-- Barra de Navegação FIXA no Rodapé do Celular (Estilo Teams / Zoom / WhatsApp) -->

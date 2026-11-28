@@ -17,6 +17,11 @@ $summary = [
     'audit_24h' => 0
 ];
 
+$ago20s = db_ago_expr($pdo, 20, 'SECOND');
+$ago5m  = db_ago_expr($pdo, 5, 'MINUTE');
+$ago90s = db_ago_expr($pdo, 90, 'SECOND');
+$ago24h = db_ago_expr($pdo, 24, 'HOUR');
+
 try {
     $res = $pdo->query("
         SELECT
@@ -26,8 +31,8 @@ try {
             (SELECT COUNT(*) FROM rooms) total_rooms,
             (SELECT COUNT(*) FROM rooms WHERE status='open') open_rooms,
             (SELECT COUNT(*) FROM rooms WHERE status='scheduled') scheduled_rooms,
-            (SELECT COUNT(*) FROM room_presence WHERE last_seen_at>=DATE_SUB(NOW(), INTERVAL 20 SECOND)) online_participants,
-            (SELECT COUNT(*) FROM signaling_messages WHERE created_at>=DATE_SUB(NOW(), INTERVAL 5 MINUTE)) signaling_5m
+            (SELECT COUNT(*) FROM room_presence WHERE last_seen_at>=$ago20s) online_participants,
+            (SELECT COUNT(*) FROM signaling_messages WHERE created_at>=$ago5m) signaling_5m
     ")->fetch();
     if ($res) {
         $summary = array_merge($summary, $res);
@@ -38,7 +43,7 @@ try {
     $devs = $pdo->query("
         SELECT
             (SELECT COUNT(*) FROM devices WHERE active=1) active_devices,
-            (SELECT COUNT(*) FROM devices WHERE active=1 AND last_seen_at>=DATE_SUB(NOW(), INTERVAL 90 SECOND)) online_devices
+            (SELECT COUNT(*) FROM devices WHERE active=1 AND last_seen_at>=$ago90s) online_devices
     ")->fetch();
     if ($devs) {
         $summary = array_merge($summary, $devs);
@@ -46,7 +51,7 @@ try {
 } catch (Throwable $e) {}
 
 try {
-    $aud = $pdo->query("SELECT COUNT(*) FROM audit_log WHERE created_at>=DATE_SUB(NOW(), INTERVAL 24 HOUR)")->fetchColumn();
+    $aud = $pdo->query("SELECT COUNT(*) FROM audit_log WHERE created_at>=$ago24h")->fetchColumn();
     $summary['audit_24h'] = (int)$aud;
 } catch (Throwable $e) {}
 
@@ -55,8 +60,8 @@ try {
     $rooms = $pdo->query("
         SELECT r.*, u.name as owner_name,
             (SELECT COUNT(*) FROM room_invites i WHERE i.room_id=r.id) invited,
-            (SELECT COUNT(*) FROM room_presence p WHERE p.room_id=r.id AND p.last_seen_at>=DATE_SUB(NOW(), INTERVAL 20 SECOND)) online,
-            (SELECT COUNT(*) FROM signaling_messages s WHERE s.room_id=r.id AND s.created_at>=DATE_SUB(NOW(), INTERVAL 5 MINUTE)) signaling_5m
+            (SELECT COUNT(*) FROM room_presence p WHERE p.room_id=r.id AND p.last_seen_at>=$ago20s) online,
+            (SELECT COUNT(*) FROM signaling_messages s WHERE s.room_id=r.id AND s.created_at>=$ago5m) signaling_5m
         FROM rooms r
         JOIN users u ON u.id=r.owner_user_id
         ORDER BY (r.status='open') DESC, COALESCE(r.starts_at, r.created_at) DESC
@@ -89,7 +94,7 @@ try {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Administração - Sala Reunião | Maurinsoft</title>
+  <title>Administração - <?= e(site_name()) ?></title>
   <link rel="stylesheet" href="assets/css/salareuniao.css">
   <style>
     .sr-admin-grid {
@@ -136,21 +141,21 @@ try {
       .sr-brand-title { font-size: 1.1rem; }
     }
   </style>
-</head>
+<?= site_head_tags() ?></head>
 <body class="sr-body">
   <!-- Topbar -->
   <header class="sr-topbar">
     <div class="sr-topbar-inner">
       <div class="sr-brand">
-        <div class="sr-brand-logo">M</div>
+        <?= site_logo_html() ?>
         <div>
-          <div class="sr-brand-title">Maurinsoft <span style="font-weight: 400; color: var(--primary);">Sala Reunião</span></div>
+          <div class="sr-brand-title"><?= e(site_brand()) ?> <span style="font-weight: 400; color: var(--primary);"><?= e(site_product()) ?></span></div>
         </div>
         <span class="sr-brand-badge">WebRTC Pro</span>
       </div>
 
       <div class="sr-nav-links">
-        <a href="../" class="sr-btn sr-btn-secondary sr-btn-sm">&larr; Portal Principal</a>
+        <a href="<?= e(portal_url()) ?>" class="sr-btn sr-btn-secondary sr-btn-sm">&larr; Portal Principal</a>
         <a href="index.php" class="sr-btn sr-btn-secondary sr-btn-sm">Central de Salas</a>
         <?php if (!empty($user['role']) && $user['role'] === 'admin'): ?>
           <div class="sr-dropdown" id="adminDropdownContainer">
@@ -158,42 +163,7 @@ try {
               ⚙️ Administração <span style="font-size: 0.72rem; margin-left: 3px;">▼</span>
             </button>
             <div class="sr-dropdown-menu" id="adminDropdownMenu">
-              <div class="sr-dropdown-header">Funções Administrativas</div>
-              <a href="admin_users.php" class="sr-dropdown-item">
-                <span class="sr-dropdown-icon">👥</span>
-                <div>
-                  <div class="sr-dropdown-title">Usuários Cadastrados</div>
-                  <div class="sr-dropdown-desc">Gerenciamento de contas e perfis</div>
-                </div>
-              </a>
-              <a href="admin.php" class="sr-dropdown-item" style="background: rgba(0, 210, 255, 0.1);">
-                <span class="sr-dropdown-icon">📊</span>
-                <div>
-                  <div class="sr-dropdown-title" style="color: var(--primary);">Painel WebRTC & Salas</div>
-                  <div class="sr-dropdown-desc">Telemetria ao vivo e monitoramento</div>
-                </div>
-              </a>
-              <a href="admin_devices.php" class="sr-dropdown-item">
-                <span class="sr-dropdown-icon">📟</span>
-                <div>
-                  <div class="sr-dropdown-title">Dispositivos & Terminais</div>
-                  <div class="sr-dropdown-desc">Controladores de sala ESP32</div>
-                </div>
-              </a>
-              <a href="admin_audit.php" class="sr-dropdown-item">
-                <span class="sr-dropdown-icon">📜</span>
-                <div>
-                  <div class="sr-dropdown-title">Auditoria do Sistema</div>
-                  <div class="sr-dropdown-desc">Logs de segurança e eventos</div>
-                </div>
-              </a>
-              <a href="admin_system.php" class="sr-dropdown-item">
-                <span class="sr-dropdown-icon">🛠️</span>
-                <div>
-                  <div class="sr-dropdown-title">Diagnóstico & Configurações</div>
-                  <div class="sr-dropdown-desc">SMTP, TURN e testes do ambiente</div>
-                </div>
-              </a>
+              <?php require_once __DIR__ . '/lib/admin_layout.php'; admin_layout_dropdown_items('admin.php'); ?>
             </div>
           </div>
         <?php endif; ?>
@@ -215,7 +185,7 @@ try {
       <div style="display: flex; gap: 10px;">
         <a href="admin_users.php" class="sr-btn sr-btn-primary">👥 Gerenciar Usuários</a>
         <a href="room_create.php" class="sr-btn sr-btn-secondary">+ Criar Reunião</a>
-        <a href="../" class="sr-btn sr-btn-outline">&larr; Portal Principal</a>
+        <a href="<?= e(portal_url()) ?>" class="sr-btn sr-btn-outline">&larr; Portal Principal</a>
       </div>
     </div>
 

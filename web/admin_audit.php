@@ -1,5 +1,7 @@
 <?php
 require __DIR__.'/lib/bootstrap.php';
+require_once __DIR__.'/lib/admin_layout.php';
+require_once __DIR__.'/lib/text_fix.php';
 $admin=require_admin();
 
 $action=trim($_GET['action']??'');
@@ -31,22 +33,13 @@ function pretty_audit_json($value): string {
     if($value===null||$value==='')return '-';
     $d=json_decode((string)$value,true);
     if(json_last_error()===JSON_ERROR_NONE){
+        $d=utf8_fix_mojibake_deep($d); // registros antigos gravados com acentuação quebrada
         return json_encode($d,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)?:'-';
     }
-    return (string)$value;
+    return utf8_fix_mojibake((string)$value);
 }
 ?>
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Auditoria - Sala Reunião</title>
-<style>
-body{font-family:Arial,sans-serif;margin:24px;background:#f5f7fa;color:#1f2937}
-.panel{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:16px;margin:14px 0;overflow:auto}
-.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end}
-label{font-size:13px;color:#4b5563}input,select,button{padding:8px;width:100%;box-sizing:border-box}
-table{border-collapse:collapse;width:100%;min-width:1100px}th,td{padding:8px;border-bottom:1px solid #eee;text-align:left;vertical-align:top}th{background:#f9fafb}
-pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px}.muted{color:#6b7280;font-size:12px}
-</style></head><body>
-<h1>Auditoria</h1>
-<p><a href="admin.php">Voltar à administração</a></p>
+<?php admin_layout_start('Auditoria do Sistema','admin_audit.php',$admin,'Logs de segurança e eventos administrativos.',['admin.php'=>'← Voltar à administração']); ?>
 
 <div class="panel">
 <form method="get" class="filters">
@@ -76,4 +69,4 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px}.muted{co
 <?php if(!$rows):?><tr><td colspan="7">Nenhum registro encontrado.</td></tr><?php endif;?>
 </tbody></table>
 </div>
-</body></html>
+<?php admin_layout_end(); ?>

@@ -1,5 +1,6 @@
 <?php
 require __DIR__ . '/../lib/bootstrap.php';
+require_once __DIR__ . '/../lib/room_access.php';
 header('Content-Type: application/json; charset=utf-8');
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
@@ -81,12 +82,9 @@ if ($target && !empty($target['id'])) {
 }
 $pdo->prepare("UPDATE room_invites SET status = 'rejected' WHERE room_id = ? AND participant_key = ?")->execute([$roomId, $targetKey]);
 
-// 5. Remove presença imediata e finaliza registro de frequência
+// 5. Finaliza registro de frequência (SQL portável) e remove presença imediata
+room_attendance_close($pdo, $roomId, $targetKey);
 $pdo->prepare("DELETE FROM room_presence WHERE room_id = ? AND participant_key = ?")->execute([$roomId, $targetKey]);
-try {
-    $pdo->prepare("UPDATE room_attendance SET left_at = NOW(), duration_seconds = TIMESTAMPDIFF(SECOND, joined_at, NOW()) 
-                   WHERE room_id = ? AND participant_key = ? AND left_at IS NULL ORDER BY id DESC LIMIT 1")->execute([$roomId, $targetKey]);
-} catch (Throwable $e) {}
 
 // 6. Envia sinal de expulsão via sinalização para desconexão imediata
 // ATENÇÃO: signaling_messages.message_type é ENUM('offer','answer','ice','leave','peer-ready')

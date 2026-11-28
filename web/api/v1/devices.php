@@ -4,9 +4,10 @@ api_require_method('GET','POST');
 $admin=api_admin($pdo);
 
 if($_SERVER['REQUEST_METHOD']==='GET'){
+    $ago90s=db_ago_expr($pdo,90,'SECOND');
     $q=$pdo->query("SELECT d.*,
       r.name room_name,
-      (d.last_seen_at IS NOT NULL AND d.last_seen_at>=DATE_SUB(NOW(),INTERVAL 90 SECOND)) online
+      (d.last_seen_at IS NOT NULL AND d.last_seen_at>=$ago90s) online
       FROM devices d
       LEFT JOIN rooms r ON r.id=d.room_id
       ORDER BY d.name");
@@ -76,7 +77,7 @@ if($action==='rotate_token'){
     $roomId=array_key_exists('room_id',$in)&&$in['room_id']!==null?(int)$in['room_id']:null;
     $active=array_key_exists('active',$in)?(!empty($in['active'])?1:0):1;
     if($name==='')api_json(['ok'=>false,'error'=>'name_required'],422);
-    $pdo->prepare('UPDATE devices SET name=?,room_id=?,active=?,status=IF(?=1,status,\'offline\') WHERE id=?')
+    $pdo->prepare('UPDATE devices SET name=?,room_id=?,active=?,status=CASE WHEN ?=1 THEN status ELSE \'offline\' END WHERE id=?')
         ->execute([$name,$roomId,$active,$active,$deviceId]);
     api_audit($pdo,$admin,'device.update','device',$deviceId,['name'=>$name,'room_id'=>$roomId,'active'=>(bool)$active,'source'=>'api']);
     api_json(['ok'=>true]);

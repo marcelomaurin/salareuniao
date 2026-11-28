@@ -53,7 +53,7 @@ if ($fileError !== UPLOAD_ERR_OK) {
 }
 
 $fileSize = (int)$_FILES['file']['size'];
-$maxSize = 100 * 1024 * 1024; // 100 MB
+$maxSize = max(1, (int)get_system_parameter('chat.upload_max_mb', 100)) * 1024 * 1024; // padrão 100 MB (Configurações > Chat)
 if ($fileSize > $maxSize) {
     http_response_code(422);
     echo json_encode(['ok' => false, 'error' => 'file_too_large']);

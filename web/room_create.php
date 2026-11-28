@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/invitations.php';
+require_once __DIR__ . '/lib/room_access.php';
+room_ensure_schema($pdo);
 $user = require_login();
 $error = '';
 
@@ -20,8 +22,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pdo->beginTransaction();
         try {
             $joinToken = bin2hex(random_bytes(32));
-            $st = $pdo->prepare('INSERT INTO rooms (owner_user_id, name, description, starts_at, status, join_token) VALUES (?, ?, ?, ?, ?, ?)');
-            $st->execute([$user['id'], $name, $description, $starts, $status, $joinToken]);
+            $visibility = room_visibility_normalize($_POST['visibility'] ?? 'private');
+            $st = $pdo->prepare('INSERT INTO rooms (owner_user_id, name, description, starts_at, status, join_token, visibility) VALUES (?, ?, ?, ?, ?, ?, ?)');
+            $st->execute([$user['id'], $name, $description, $starts, $status, $joinToken, $visibility]);
             $roomId = (int)$pdo->lastInsertId();
 
             // O criador da sala recebe automaticamente uma identidade de anfitrião (Host) aprovada
@@ -64,7 +67,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Criar Nova Sala - Maurinsoft Reunião</title>
+  <title>Criar Nova Sala - <?= e(site_name()) ?></title>
   <link rel="stylesheet" href="assets/css/salareuniao.css">
   <style>
     .sr-form-card {
@@ -77,15 +80,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       box-shadow: var(--shadow-md);
     }
   </style>
-</head>
+<?= site_head_tags() ?></head>
 <body>
 
   <!-- Topbar -->
   <header class="sr-topbar">
     <div class="sr-topbar-inner">
       <div class="sr-brand">
-        <div class="sr-brand-logo">M</div>
-        <div class="sr-brand-title">Maurinsoft <span style="font-weight: 400; color: var(--primary);">Sala Reunião</span></div>
+        <?= site_logo_html() ?>
+        <div class="sr-brand-title"><?= e(site_brand()) ?> <span style="font-weight: 400; color: var(--primary);"><?= e(site_product()) ?></span></div>
       </div>
       <div class="sr-nav-links">
         <a href="index.php" class="sr-btn sr-btn-secondary sr-btn-sm">&larr; Voltar para o Painel</a>
@@ -117,6 +120,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <div class="sr-form-group">
           <label class="sr-label" for="description">Pauta ou Descrição</label>
           <textarea id="description" name="description" class="sr-textarea" rows="3" placeholder="Tópicos da reunião, objetivos e orientações aos participantes"></textarea>
+        </div>
+
+        <div class="sr-form-group">
+          <label class="sr-label">Quem pode entrar</label>
+          <label style="display: flex; gap: 8px; align-items: flex-start; margin-bottom: 6px; cursor: pointer;"><input type="radio" name="visibility" value="private" checked style="margin-top: 4px;"> <span><strong>🔒 Privada</strong>: usuários do site veem a sala, mas só entram por convite</span></label>
+          <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer;"><input type="radio" name="visibility" value="public" style="margin-top: 4px;"> <span><strong>🌐 Pública</strong>: qualquer pessoa com o link entra direto, sem sala de espera</span></label>
         </div>
 
         <div class="sr-form-group">

@@ -593,6 +593,10 @@
     if (wrap && !participantList.length) {
       wrap.innerHTML = '<div class="empty">Nenhum participante online.</div>';
     }
+    // Usuário de teste sempre online (testcall.js)
+    if (wrap && window.MeetingTestCall && typeof window.MeetingTestCall.renderPresence === 'function') {
+      try { window.MeetingTestCall.renderPresence(wrap); } catch (e) {}
+    }
 
     // Limpeza de conexões que perderam presença por mais de 25s
     if (window.MeetingWebRTC) {

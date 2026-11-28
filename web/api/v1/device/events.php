@@ -11,7 +11,7 @@ if(!is_array($payload))api_json(['ok'=>false,'error'=>'payload_must_be_object'],
 
 $q=$pdo->prepare('INSERT INTO device_events(device_id,event_type,payload) VALUES(?,?,?)');
 $q->execute([$d['id'],$type,json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)]);
-$pdo->prepare('UPDATE devices SET ip_address=?,last_seen_at=NOW(),status=IF(status=\'offline\',\'online\',status) WHERE id=?')
+$pdo->prepare('UPDATE devices SET ip_address=?,last_seen_at=NOW(),status=CASE WHEN status=\'offline\' THEN \'online\' ELSE status END WHERE id=?')
     ->execute([api_client_ip(),$d['id']]);
 
 api_json(['ok'=>true,'event_id'=>(int)$pdo->lastInsertId()],201);

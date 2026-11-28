@@ -52,23 +52,28 @@ $key = (string)$me['participant_key'];
 $name = trim((string)($me['display_name'] ?: $me['email']));
 
 // 1. Limpeza de sessões abandonadas por perda de heartbeat (> 20 segundos)
+$ago20s = db_ago_expr($pdo, 20, 'SECOND');
 try {
-    $stale = $pdo->prepare("SELECT room_id, participant_key, last_seen_at FROM room_presence WHERE room_id=? AND last_seen_at<DATE_SUB(NOW(), INTERVAL 20 SECOND)");
+    $stale = $pdo->prepare("SELECT room_id, participant_key, last_seen_at FROM room_presence WHERE room_id=? AND last_seen_at<$ago20s");
     $stale->execute([$roomId]);
     $staleRows = $stale->fetchAll();
     foreach ($staleRows as $p) {
-        $close = $pdo->prepare("UPDATE room_attendance SET left_at=?, duration_seconds=TIMESTAMPDIFF(SECOND, joined_at, ?) WHERE room_id=? AND participant_key=? AND left_at IS NULL ORDER BY id DESC LIMIT 1");
+        if (db_is_pgsql($pdo)) {
+            $close = $pdo->prepare("UPDATE room_attendance SET left_at=?, duration_seconds=EXTRACT(EPOCH FROM (?::timestamp - joined_at))::int WHERE id=(SELECT id FROM room_attendance WHERE room_id=? AND participant_key=? AND left_at IS NULL ORDER BY id DESC LIMIT 1)");
+        } else {
+            $close = $pdo->prepare("UPDATE room_attendance SET left_at=?, duration_seconds=TIMESTAMPDIFF(SECOND, joined_at, ?) WHERE room_id=? AND participant_key=? AND left_at IS NULL ORDER BY id DESC LIMIT 1");
+        }
         $close->execute([$p['last_seen_at'], $p['last_seen_at'], $roomId, $p['participant_key']]);
     }
     if (!empty($staleRows)) {
-        $pdo->prepare("DELETE FROM room_presence WHERE room_id=? AND last_seen_at<DATE_SUB(NOW(), INTERVAL 20 SECOND)")->execute([$roomId]);
+        $pdo->prepare("DELETE FROM room_presence WHERE room_id=? AND last_seen_at<$ago20s")->execute([$roomId]);
     }
 } catch (Throwable $e) {}
 
 // 2. Trata queda do apresentador ativo por timeout (Tarefa 42)
 $rState = get_room_runtime_state($roomId);
 if ($rState['room_mode'] === 'presentation' && !empty($rState['active_presenter_key'])) {
-    $presCheck = $pdo->prepare("SELECT 1 FROM room_presence WHERE room_id = ? AND participant_key = ? AND last_seen_at >= DATE_SUB(NOW(), INTERVAL 20 SECOND) LIMIT 1");
+    $presCheck = $pdo->prepare("SELECT 1 FROM room_presence WHERE room_id = ? AND participant_key = ? AND last_seen_at >= $ago20s LIMIT 1");
     $presCheck->execute([$roomId, $rState['active_presenter_key']]);
     if (!$presCheck->fetchColumn()) {
         // Apresentador desconectou: encerra apresentação automaticamente
@@ -149,9 +154,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $q->execute([$name, $mic, $cam, $screen, $vidVal, $handVal, $handTime, $roomId, $key]);
         }
     } catch (Throwable $e) {
-        $q = $pdo->prepare("INSERT INTO room_presence(room_id, participant_key, display_name, last_seen_at)
-            VALUES (?, ?, ?, NOW())
-            ON DUPLICATE KEY UPDATE display_name=VALUES(display_name), last_seen_at=NOW()");
+        if (db_is_pgsql($pdo)) {
+            $q = $pdo->prepare("INSERT INTO room_presence(room_id, participant_key, display_name, last_seen_at)
+                VALUES (?, ?, ?, NOW())
+                ON CONFLICT (room_id, participant_key) DO UPDATE SET display_name=EXCLUDED.display_name, last_seen_at=NOW()");
+        } else {
+            $q = $pdo->prepare("INSERT INTO room_presence(room_id, participant_key, display_name, last_seen_at)
+                VALUES (?, ?, ?, NOW())
+                ON DUPLICATE KEY UPDATE display_name=VALUES(display_name), last_seen_at=NOW()");
+        }
         $q->execute([$roomId, $key, $name]);
     }
 }
@@ -161,7 +172,7 @@ $participants = [];
 try {
     $q = $pdo->prepare("SELECT participant_key, display_name, mic_enabled, cam_enabled, screen_sharing, hand_raised, hand_requested_at, video_granted, video_admin_allowed, audio_admin_allowed, screen_admin_allowed, joined_at, last_seen_at
                         FROM room_presence 
-                        WHERE room_id=? AND last_seen_at>=DATE_SUB(NOW(), INTERVAL 20 SECOND) 
+                        WHERE room_id=? AND last_seen_at>=$ago20s 
                         ORDER BY joined_at");
     $q->execute([$roomId]);
     $participants = $q->fetchAll();

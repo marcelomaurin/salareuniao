@@ -1,0 +1,279 @@
+object FormMeetingView: TFormMeetingView
+  Left = 320
+  Height = 580
+  Top = 120
+  Width = 860
+  Caption = 'Sala de Reunião · Desktop'
+  ClientHeight = 580
+  ClientWidth = 860
+  Color = 15526372
+  Constraints.MinHeight = 440
+  Constraints.MinWidth = 680
+  OnCreate = FormCreate
+  OnShow = FormShow
+  Position = poScreenCenter
+  LCLVersion = '3.0.0.0'
+  object PanelTop: TPanel
+    Left = 0
+    Height = 56
+    Top = 0
+    Width = 860
+    Align = alTop
+    BevelOuter = bvNone
+    ClientHeight = 56
+    ClientWidth = 860
+    Color = 13138478
+    ParentColor = False
+    TabOrder = 0
+    object PaintBoxHeaderFlower: TPaintBox
+      Left = 8
+      Height = 40
+      Top = 8
+      Width = 40
+      OnPaint = PaintBoxHeaderFlowerPaint
+    end
+    object LblRoomTitle: TLabel
+      Left = 54
+      Height = 19
+      Top = 8
+      Width = 280
+      AutoSize = False
+      Caption = 'Sala de Reunião'
+      Font.Color = clWhite
+      Font.Height = -15
+      Font.Style = [fsBold]
+      ParentColor = False
+      ParentFont = False
+    end
+    object LblRoomStatus: TLabel
+      Left = 54
+      Height = 15
+      Top = 31
+      Width = 280
+      AutoSize = False
+      Caption = 'Carregando...'
+      Font.Color = 15790320
+      Font.Height = -11
+      ParentColor = False
+      ParentFont = False
+    end
+    object LblTimer: TLabel
+      Left = 344
+      Height = 20
+      Top = 18
+      Width = 52
+      Alignment = taCenter
+      AutoSize = False
+      Caption = '00:00'
+      Font.Color = clWhite
+      Font.Height = -14
+      Font.Style = [fsBold]
+      ParentColor = False
+      ParentFont = False
+    end
+    object BtnOpenRoom: TButton
+      Left = 404
+      Height = 28
+      Top = 14
+      Width = 82
+      Anchors = [akTop, akRight]
+      Caption = 'Abrir Sala'
+      OnClick = BtnOpenRoomClick
+      TabOrder = 0
+    end
+    object BtnCloseRoom: TButton
+      Left = 490
+      Height = 28
+      Top = 14
+      Width = 86
+      Anchors = [akTop, akRight]
+      Caption = 'Encerrar'
+      OnClick = BtnCloseRoomClick
+      TabOrder = 1
+    end
+    object BtnMic: TButton
+      Left = 582
+      Height = 28
+      Top = 14
+      Width = 68
+      Anchors = [akTop, akRight]
+      Caption = 'Mic: ON'
+      OnClick = BtnMicClick
+      TabOrder = 2
+    end
+    object BtnCam: TButton
+      Left = 654
+      Height = 28
+      Top = 14
+      Width = 70
+      Anchors = [akTop, akRight]
+      Caption = 'Câm: ON'
+      OnClick = BtnCamClick
+      TabOrder = 3
+    end
+    object BtnHand: TButton
+      Left = 728
+      Height = 28
+      Top = 14
+      Width = 70
+      Anchors = [akTop, akRight]
+      Caption = 'Mão'
+      OnClick = BtnHandClick
+      TabOrder = 4
+    end
+    object BtnLeave: TButton
+      Left = 802
+      Height = 28
+      Top = 14
+      Width = 50
+      Anchors = [akTop, akRight]
+      Caption = 'Sair'
+      OnClick = BtnLeaveClick
+      TabOrder = 5
+    end
+  end
+  object PanelLeft: TPanel
+    Left = 0
+    Height = 524
+    Top = 56
+    Width = 560
+    Align = alClient
+    BevelOuter = bvNone
+    ClientHeight = 524
+    ClientWidth = 560
+    TabOrder = 1
+    object PanelStage: TPanel
+      Left = 8
+      Height = 320
+      Top = 8
+      Width = 544
+      Align = alTop
+      BorderSpacing.Around = 8
+      BevelOuter = bvLowered
+      ClientHeight = 320
+      ClientWidth = 544
+      TabOrder = 0
+      object PaintBoxStage: TPaintBox
+        Left = 2
+        Height = 316
+        Top = 2
+        Width = 540
+        Align = alClient
+        OnPaint = PaintBoxStagePaint
+      end
+    end
+    object LblParticipantsHeader: TLabel
+      Left = 8
+      Height = 16
+      Top = 336
+      Width = 544
+      Align = alTop
+      BorderSpacing.Left = 8
+      BorderSpacing.Right = 8
+      Caption = 'Participantes (0)'
+      Font.Style = [fsBold]
+      ParentColor = False
+      ParentFont = False
+    end
+    object LstParticipants: TListBox
+      Left = 8
+      Height = 160
+      Top = 356
+      Width = 544
+      Align = alClient
+      BorderSpacing.Around = 8
+      ItemHeight = 26
+      OnDrawItem = LstParticipantsDrawItem
+      Style = lbOwnerDrawFixed
+      TabOrder = 1
+    end
+  end
+  object Splitter1: TSplitter
+    Left = 560
+    Height = 524
+    Top = 56
+    Width = 6
+    Align = alRight
+    ResizeAnchor = akRight
+  end
+  object PanelChat: TPanel
+    Left = 566
+    Height = 524
+    Top = 56
+    Width = 294
+    Align = alRight
+    BevelOuter = bvNone
+    ClientHeight = 524
+    ClientWidth = 294
+    TabOrder = 3
+    object LblChatHeader: TLabel
+      Left = 8
+      Height = 18
+      Top = 8
+      Width = 278
+      Align = alTop
+      BorderSpacing.Around = 8
+      Caption = 'Chat da Sala'
+      Font.Style = [fsBold]
+      ParentColor = False
+      ParentFont = False
+    end
+    object MemoChat: TMemo
+      Left = 8
+      Height = 442
+      Top = 34
+      Width = 278
+      Align = alClient
+      BorderSpacing.Left = 8
+      BorderSpacing.Right = 8
+      ReadOnly = True
+      ScrollBars = ssVertical
+      TabOrder = 0
+    end
+    object PanelChatInput: TPanel
+      Left = 0
+      Height = 48
+      Top = 476
+      Width = 294
+      Align = alBottom
+      BevelOuter = bvNone
+      ClientHeight = 48
+      ClientWidth = 294
+      TabOrder = 1
+      object EdtChat: TEdit
+        Left = 8
+        Height = 25
+        Top = 11
+        Width = 204
+        Anchors = [akTop, akLeft, akRight]
+        OnKeyDown = EdtChatKeyDown
+        TabOrder = 0
+        TextHint = 'Mensagem na sala...'
+      end
+      object BtnSendChat: TButton
+        Left = 218
+        Height = 25
+        Top = 11
+        Width = 68
+        Anchors = [akTop, akRight]
+        Caption = 'Enviar'
+        OnClick = BtnSendChatClick
+        TabOrder = 1
+      end
+    end
+  end
+  object TimerClock: TTimer
+    Enabled = False
+    Interval = 1000
+    OnTimer = TimerClockTimer
+    Left = 32
+    Top = 80
+  end
+  object TimerSync: TTimer
+    Enabled = False
+    Interval = 3000
+    OnTimer = TimerSyncTimer
+    Left = 80
+    Top = 80
+  end
+end

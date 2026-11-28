@@ -18,7 +18,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $u = $st->fetch();
         if ($u) {
             $token = bin2hex(random_bytes(32));
-            $pdo->prepare('INSERT INTO password_resets(user_id, token, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 HOUR))')->execute([$u['id'], $token]);
+            $ahead1h = db_ahead_expr($pdo, 1, 'HOUR');
+            $pdo->prepare("INSERT INTO password_resets(user_id, token, expires_at) VALUES (?, ?, $ahead1h)")->execute([$u['id'], $token]);
             send_password_reset_mail($config, $u, $token);
             audit_log('auth.forgot_password', 'user', $u['id'], ['email' => $email]);
         }
@@ -31,7 +32,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Recuperar Senha - Maurinsoft Reunião</title>
+  <title>Recuperar Senha - <?= e(site_name()) ?></title>
   <link rel="stylesheet" href="assets/css/salareuniao.css">
   <style>
     body {
@@ -52,12 +53,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       box-shadow: var(--shadow-md);
     }
   </style>
-</head>
+<?= site_head_tags() ?></head>
 <body>
 
   <div class="sr-login-card">
     <div style="text-align: center; margin-bottom: 24px;">
-      <div class="sr-brand-logo" style="margin: 0 auto 12px; width: 44px; height: 44px; font-size: 20px;">M</div>
+      <?= site_logo_html('margin: 0 auto 12px; width: 44px; height: 44px; font-size: 20px;') ?>
       <h1 style="font-size: 1.5rem; margin-bottom: 4px;">Recuperar Acesso</h1>
       <p style="color: var(--text-muted); font-size: 0.88rem;">Informe seu e-mail para receber um link de redefinição de senha.</p>
     </div>

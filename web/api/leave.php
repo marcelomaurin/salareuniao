@@ -1,5 +1,6 @@
 <?php
 require __DIR__ . '/../lib/bootstrap.php';
+require_once __DIR__ . '/../lib/room_access.php';
 header('Content-Type: application/json; charset=utf-8');
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
@@ -26,17 +27,12 @@ if (!$me || empty($me['participant_key'])) {
 
 $pdo->beginTransaction();
 try {
-    $p = $pdo->prepare('SELECT last_seen_at FROM room_presence WHERE room_id=? AND participant_key=? LIMIT 1');
-    $p->execute([$me['room_id'], $me['participant_key']]);
-    $presence = $p->fetch();
-    $leftAt = $presence['last_seen_at'] ?? date('Y-m-d H:i:s');
-
-    $close = $pdo->prepare("UPDATE room_attendance SET left_at=?, duration_seconds=TIMESTAMPDIFF(SECOND, joined_at, ?) WHERE room_id=? AND participant_key=? AND left_at IS NULL ORDER BY id DESC LIMIT 1");
-    $close->execute([$leftAt, $leftAt, $me['room_id'], $me['participant_key']]);
+    // Fecha a presença em aberto (SQL portável MySQL/PostgreSQL; usa last_seen_at da presença)
+    room_attendance_close($pdo, (int)$me['room_id'], (string)$me['participant_key']);
 
     $pdo->prepare('DELETE FROM room_presence WHERE room_id=? AND participant_key=?')->execute([$me['room_id'], $me['participant_key']]);
 
-    $q = $pdo->prepare("INSERT INTO signaling_messages(room_id, sender_key, recipient_key, message_type, payload) VALUES (?, ?, NULL, 'leave', JSON_OBJECT())");
+    $q = $pdo->prepare("INSERT INTO signaling_messages(room_id, sender_key, recipient_key, message_type, payload) VALUES (?, ?, NULL, 'leave', '{}')");
     $q->execute([$me['room_id'], $me['participant_key']]);
     $pdo->commit();
 } catch (Throwable $e) {

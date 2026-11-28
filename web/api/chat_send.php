@@ -1,5 +1,6 @@
 <?php
 require __DIR__ . '/../lib/bootstrap.php';
+require __DIR__ . '/../lib/test_call.php';
 header('Content-Type: application/json; charset=utf-8');
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
@@ -30,7 +31,8 @@ if ($message === '') {
     echo json_encode(['ok' => false, 'error' => 'empty_message']);
     exit;
 }
-if (mb_strlen($message) > 2000) {
+$maxChatLen = max(100, (int)get_system_parameter('chat.max_message_length', 2000));
+if (mb_strlen($message) > $maxChatLen) {
     http_response_code(422);
     echo json_encode(['ok' => false, 'error' => 'message_too_long']);
     exit;
@@ -39,14 +41,24 @@ if (mb_strlen($message) > 2000) {
 $name = trim((string)($me['display_name'] ?: $me['email']));
 $q = $pdo->prepare('INSERT INTO room_messages(room_id, participant_key, display_name, message) VALUES (?, ?, ?, ?)');
 $q->execute([$me['room_id'], $me['participant_key'], $name, $message]);
+$messageId = (int)$pdo->lastInsertId();
+
+// Usuário de teste (chat eco): "@teste olá" -> "Eco: olá"
+$echo = null;
+try {
+    $echo = test_call_post_echo($pdo, $config, (int)$me['room_id'], $message);
+} catch (Throwable $e) {
+    error_log('SalaReuniao test echo error: ' . $e->getMessage());
+}
 
 echo json_encode([
     'ok' => true,
     'message' => [
-        'id' => (int)$pdo->lastInsertId(),
+        'id' => $messageId,
         'participant_key' => $me['participant_key'],
         'display_name' => $name,
         'message' => $message,
         'created_at' => date('Y-m-d H:i:s'),
-    ]
+    ],
+    'echo' => $echo,
 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

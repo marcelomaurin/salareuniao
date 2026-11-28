@@ -80,10 +80,10 @@ $boot = [
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title><?= e((string)$room['name']) ?> · Sala Reunião</title>
+  <title><?= e((string)$room['name']) ?> · <?= e(site_name()) ?></title>
   <link rel="stylesheet" href="assets/css/salareuniao.css?v=20261005_bc1">
   <link rel="stylesheet" href="assets/css/broadcast.css?v=20261005_bc1">
-</head>
+<?= site_head_tags() ?></head>
 <body class="bc-body">
   <header class="bc-top">
     <div class="bc-title">

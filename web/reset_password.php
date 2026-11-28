@@ -45,8 +45,8 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
     }
 }
 ?>
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Redefinir senha - Sala Reunião</title>
-<style>body{font-family:Arial,sans-serif;background:#f6f7f9;margin:0}.box{max-width:480px;margin:60px auto;background:#fff;border:1px solid #ddd;border-radius:12px;padding:24px}input{width:100%;box-sizing:border-box;padding:10px;margin:8px 0 14px;border:1px solid #ccc;border-radius:8px}button{padding:10px 16px}.ok{background:#dcfce7;padding:10px;border-radius:8px}.err{background:#fee2e2;padding:10px;border-radius:8px}</style></head><body>
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Redefinir senha - <?= e(site_name()) ?></title>
+<style>body{font-family:Arial,sans-serif;background:#f6f7f9;margin:0}.box{max-width:480px;margin:60px auto;background:#fff;border:1px solid #ddd;border-radius:12px;padding:24px}input{width:100%;box-sizing:border-box;padding:10px;margin:8px 0 14px;border:1px solid #ccc;border-radius:8px}button{padding:10px 16px}.ok{background:#dcfce7;padding:10px;border-radius:8px}.err{background:#fee2e2;padding:10px;border-radius:8px}</style><?= site_head_tags() ?></head><body>
 <div class="box"><h1>Redefinir senha</h1>
 <?php if($success):?><p class="ok"><?=e($success)?></p><p><a href="login.php">Ir para o login</a></p>
 <?php elseif(!$record):?><p class="err"><?=e($error?:'Este link é inválido ou expirou.')?></p><p><a href="forgot_password.php">Solicitar novo link</a></p>

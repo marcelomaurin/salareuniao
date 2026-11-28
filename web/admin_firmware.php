@@ -1,5 +1,6 @@
 <?php
 require __DIR__.'/lib/bootstrap.php';
+require_once __DIR__.'/lib/admin_layout.php';
 $admin=require_admin();
 
 $message='';$error='';
@@ -64,9 +65,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
 
 $releases=$pdo->query("SELECT f.*,u.name created_by_name FROM firmware_releases f JOIN users u ON u.id=f.created_by ORDER BY f.created_at DESC")->fetchAll();
 ?>
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Firmware ESP32</title>
-<style>body{font-family:Arial,sans-serif;margin:24px;background:#f5f7fa;color:#1f2937}.panel{background:#fff;border:1px solid #ddd;border-radius:12px;padding:16px;margin:14px 0}.ok{background:#dcfce7;padding:10px;border-radius:8px}.err{background:#fee2e2;padding:10px;border-radius:8px}table{border-collapse:collapse;width:100%;min-width:900px}th,td{padding:9px;border-bottom:1px solid #eee;text-align:left}input,textarea,button{padding:8px}.active{color:#15803d;font-weight:bold}.muted{color:#6b7280;font-size:13px}</style></head><body>
-<h1>Firmware ESP32</h1><p><a href="admin_devices.php">Dispositivos</a> · <a href="admin.php">Administração</a></p>
+<?php admin_layout_start('Firmware ESP32','admin_firmware.php',$admin,'Publicação e ativação de releases de firmware.',['admin_devices.php'=>'📟 Dispositivos','admin.php'=>'← Voltar à administração']); ?>
 <?php if($message):?><p class="ok"><?=e($message)?></p><?php endif;?><?php if($error):?><p class="err"><?=e($error)?></p><?php endif;?>
 
 <div class="panel"><h2>Publicar nova versão</h2>
@@ -95,4 +94,4 @@ $releases=$pdo->query("SELECT f.*,u.name created_by_name FROM firmware_releases 
 </td></tr><?php endforeach;?>
 <?php if(!$releases):?><tr><td colspan="8">Nenhum firmware publicado.</td></tr><?php endif;?>
 </tbody></table></div>
-</body></html>
+<?php admin_layout_end(); ?>

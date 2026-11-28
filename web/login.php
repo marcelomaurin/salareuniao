@@ -42,7 +42,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Acesso à Sala de Reunião - Maurinsoft</title>
+  <title>Acesso à Sala de Reunião - <?= e(site_name()) ?></title>
   <link rel="stylesheet" href="assets/css/salareuniao.css">
   <style>
     body {
@@ -63,13 +63,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       box-shadow: var(--shadow-md);
     }
   </style>
-</head>
+<?= site_head_tags() ?></head>
 <body>
 
   <div class="sr-login-card">
     <div style="text-align: center; margin-bottom: 28px;">
-      <div class="sr-brand-logo" style="margin: 0 auto 12px; width: 44px; height: 44px; font-size: 20px;">M</div>
-      <h1 style="font-size: 1.5rem; margin-bottom: 4px;">Maurinsoft Reunião</h1>
+      <?= site_logo_html('margin: 0 auto 12px; width: 44px; height: 44px; font-size: 20px;') ?>
+      <h1 style="font-size: 1.5rem; margin-bottom: 4px;"><?= e(site_name()) ?></h1>
       <p style="color: var(--text-muted); font-size: 0.88rem;">Plataforma Corporativa de Videoconferência</p>
     </div>
 
@@ -107,7 +107,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     <div style="margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border-glass); text-align: center; font-size: 0.82rem; color: var(--text-dim);">
       <p style="margin-bottom: 8px;">Possui conta na Área Restrita? <a href="../restrita/login.php">Entrar com SSO</a></p>
-      <a href="../" style="color: var(--text-muted);">&larr; Voltar para o Portal Maurinsoft</a>
+      <a href="<?= e(portal_url()) ?>" style="color: var(--text-muted);">&larr; Voltar para o Portal <?= e(site_brand()) ?></a>
     </div>
   </div>
 

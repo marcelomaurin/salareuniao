@@ -13,6 +13,7 @@ elseif($platform==='linux')$url=(string)($cfg['linux_url']??'');
 
 api_json([
   'ok'=>true,
+  'api_version'=>(string)($config['api']['api_version']??'1.0.0'),
   'enabled'=>$enabled,
   'version'=>(string)($cfg['version']??'0.0.0'),
   'required'=>!empty($cfg['required']),

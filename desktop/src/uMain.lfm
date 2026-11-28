@@ -1,0 +1,279 @@
+object FormMain: TFormMain
+  Left = 860
+  Height = 600
+  Top = 100
+  Width = 300
+  Caption = 'Sala Reunião'
+  ClientHeight = 600
+  ClientWidth = 300
+  Color = 15526372
+  Constraints.MinHeight = 460
+  Constraints.MinWidth = 260
+  OnCloseQuery = FormCloseQuery
+  OnCreate = FormCreate
+  OnShow = FormShow
+  Position = poScreenCenter
+  LCLVersion = '3.0.0.0'
+  object PanelHeader: TPanel
+    Left = 0
+    Height = 78
+    Top = 0
+    Width = 300
+    Align = alTop
+    BevelOuter = bvNone
+    ClientHeight = 78
+    ClientWidth = 300
+    Color = 13138478
+    ParentColor = False
+    TabOrder = 0
+    object PaintBoxHeaderFlower: TPaintBox
+      Left = 8
+      Height = 46
+      Top = 8
+      Width = 46
+      OnPaint = PaintBoxHeaderFlowerPaint
+    end
+    object LblUserName: TLabel
+      Left = 60
+      Height = 18
+      Top = 8
+      Width = 232
+      Anchors = [akTop, akLeft, akRight]
+      AutoSize = False
+      Caption = 'Usuário'
+      Font.Color = clWhite
+      Font.Height = -14
+      Font.Style = [fsBold]
+      ParentColor = False
+      ParentFont = False
+    end
+    object LblUserRole: TLabel
+      Left = 60
+      Height = 14
+      Top = 27
+      Width = 232
+      Anchors = [akTop, akLeft, akRight]
+      AutoSize = False
+      Caption = 'Conectado'
+      Font.Color = 15790320
+      Font.Height = -11
+      ParentColor = False
+      ParentFont = False
+    end
+    object CboStatus: TComboBox
+      Left = 60
+      Height = 23
+      Top = 46
+      Width = 232
+      Anchors = [akTop, akLeft, akRight]
+      ItemHeight = 15
+      ItemIndex = 0
+      Items.Strings = (
+        'Online'
+        'Ocupado'
+        'Ausente'
+        'Invisível'
+      )
+      OnChange = CboStatusChange
+      Style = csDropDownList
+      TabOrder = 0
+      Text = 'Online'
+    end
+  end
+  object PanelSearch: TPanel
+    Left = 0
+    Height = 36
+    Top = 78
+    Width = 300
+    Align = alTop
+    BevelOuter = bvNone
+    ClientHeight = 36
+    ClientWidth = 300
+    TabOrder = 1
+    object EdtSearch: TEdit
+      Left = 8
+      Height = 23
+      Top = 6
+      Width = 284
+      Anchors = [akTop, akLeft, akRight]
+      OnChange = EdtSearchChange
+      TabOrder = 0
+      TextHint = 'Buscar sala ou anfitrião...'
+    end
+  end
+  object LstRooms: TListBox
+    Left = 8
+    Height = 392
+    Top = 114
+    Width = 284
+    Align = alClient
+    BorderSpacing.Left = 8
+    BorderSpacing.Right = 8
+    ItemHeight = 28
+    OnDblClick = LstRoomsDblClick
+    OnDrawItem = LstRoomsDrawItem
+    OnMouseDown = LstRoomsMouseDown
+    PopupMenu = PopupMenuRooms
+    Style = lbOwnerDrawFixed
+    TabOrder = 2
+  end
+  object PanelActions: TPanel
+    Left = 0
+    Height = 64
+    Top = 506
+    Width = 300
+    Align = alBottom
+    BevelOuter = bvNone
+    ClientHeight = 64
+    ClientWidth = 300
+    TabOrder = 3
+    object BtnNewRoom: TButton
+      Left = 8
+      Height = 26
+      Top = 6
+      Width = 138
+      Caption = '+ Nova Sala'
+      OnClick = BtnNewRoomClick
+      TabOrder = 0
+    end
+    object BtnRefresh: TButton
+      Left = 154
+      Height = 26
+      Top = 6
+      Width = 138
+      Anchors = [akTop, akRight]
+      Caption = 'Atualizar'
+      OnClick = BtnRefreshClick
+      TabOrder = 1
+    end
+    object BtnAI: TButton
+      Left = 8
+      Height = 26
+      Top = 34
+      Width = 138
+      Caption = 'Assistente IA'
+      OnClick = BtnAIClick
+      TabOrder = 2
+    end
+    object BtnLogout: TButton
+      Left = 154
+      Height = 26
+      Top = 34
+      Width = 138
+      Anchors = [akTop, akRight]
+      Caption = 'Sair / Trocar'
+      OnClick = BtnLogoutClick
+      TabOrder = 3
+    end
+  end
+  object PanelFooter: TPanel
+    Left = 0
+    Height = 30
+    Top = 570
+    Width = 300
+    Align = alBottom
+    BevelOuter = bvLowered
+    ClientHeight = 30
+    ClientWidth = 300
+    TabOrder = 4
+    object PaintBoxStatusFlower: TPaintBox
+      Left = 6
+      Height = 22
+      Top = 4
+      Width = 22
+      OnPaint = PaintBoxStatusFlowerPaint
+    end
+    object LblFooterStatus: TLabel
+      Left = 32
+      Height = 16
+      Top = 7
+      Width = 190
+      Anchors = [akTop, akLeft, akRight]
+      AutoSize = False
+      Caption = 'Online'
+      Font.Height = -11
+      ParentColor = False
+      ParentFont = False
+    end
+    object BtnMenu: TButton
+      Left = 228
+      Height = 22
+      Top = 4
+      Width = 66
+      Anchors = [akTop, akRight]
+      Caption = 'Menu ▼'
+      OnClick = BtnMenuClick
+      TabOrder = 0
+    end
+  end
+  object PopupMenu1: TPopupMenu
+    Left = 40
+    Top = 200
+    object MiAbrir: TMenuItem
+      Caption = 'Abrir Sala Reunião'
+      Default = True
+      OnClick = MiAbrirClick
+    end
+    object MiSep1: TMenuItem
+      Caption = '-'
+    end
+    object MiBuscar: TMenuItem
+      Caption = 'Buscar'
+      object MiBuscarRede: TMenuItem
+        Caption = 'Rede'
+        OnClick = MiBuscarRedeClick
+      end
+    end
+    object MiSobre: TMenuItem
+      Caption = 'Sobre'
+      OnClick = MiSobreClick
+    end
+    object MiSep2: TMenuItem
+      Caption = '-'
+    end
+    object MiSair: TMenuItem
+      Caption = 'Sair'
+      OnClick = MiSairClick
+    end
+  end
+  object TrayIcon1: TTrayIcon
+    PopUpMenu = PopupMenu1
+    Visible = True
+    OnDblClick = TrayIcon1DblClick
+    Left = 88
+    Top = 200
+  end
+  object PopupMenuRooms: TPopupMenu
+    Left = 144
+    Top = 200
+    object MiRoomOpen: TMenuItem
+      Caption = 'Abrir Sala'
+      Default = True
+      OnClick = MiRoomOpenClick
+    end
+    object MiRoomSep: TMenuItem
+      Caption = '-'
+    end
+    object MiRoomDelete: TMenuItem
+      Caption = 'Excluir Sala'
+      OnClick = MiRoomDeleteClick
+    end
+    object MiUserChat: TMenuItem
+      Caption = 'Conversar por Texto'
+      Visible = False
+      OnClick = MiUserChatClick
+    end
+    object MiUserClear: TMenuItem
+      Caption = 'Limpar Histórico'
+      Visible = False
+      OnClick = MiUserClearClick
+    end
+  end
+  object TimerNotify: TTimer
+    Enabled = False
+    Interval = 4000
+    OnTimer = TimerNotifyTimer
+    Left = 200
+    Top = 200
+  end
+end

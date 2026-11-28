@@ -4,10 +4,11 @@ api_require_method('GET','POST');
 $d=api_device($pdo);
 
 if($_SERVER['REQUEST_METHOD']==='GET'){
+    $ago30s=db_ago_expr($pdo,30,'SECOND');
     $q=$pdo->prepare("SELECT id,command_type,payload,created_at
         FROM device_commands
         WHERE device_id=?
-          AND (status='pending' OR (status='delivered' AND delivered_at<DATE_SUB(NOW(),INTERVAL 30 SECOND)))
+          AND (status='pending' OR (status='delivered' AND delivered_at<$ago30s))
         ORDER BY id ASC LIMIT 20");
     $q->execute([$d['id']]);
     $rows=$q->fetchAll();

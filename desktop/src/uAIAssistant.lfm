@@ -1,0 +1,134 @@
+object FormAIAssistant: TFormAIAssistant
+  Left = 480
+  Height = 460
+  Top = 180
+  Width = 360
+  Caption = 'Assistente IA · Sala Reunião'
+  ClientHeight = 460
+  ClientWidth = 360
+  Color = 15526372
+  OnCreate = FormCreate
+  OnDestroy = FormDestroy
+  Position = poOwnerFormCenter
+  LCLVersion = '3.0.0.0'
+  object PanelHeader: TPanel
+    Left = 0
+    Height = 44
+    Top = 0
+    Width = 360
+    Align = alTop
+    BevelOuter = bvNone
+    ClientHeight = 44
+    ClientWidth = 360
+    Color = 13138478
+    ParentColor = False
+    TabOrder = 0
+    object PaintBoxAI: TPaintBox
+      Left = 6
+      Height = 34
+      Top = 5
+      Width = 34
+      OnPaint = PaintBoxAIPaint
+    end
+    object LblHeader: TLabel
+      Left = 46
+      Height = 20
+      Top = 12
+      Width = 304
+      AutoSize = False
+      Caption = 'Assistente IA · lib TCHATGPT'
+      Font.Color = clWhite
+      Font.Height = -14
+      Font.Style = [fsBold]
+      ParentColor = False
+      ParentFont = False
+    end
+  end
+  object PanelConfig: TPanel
+    Left = 0
+    Height = 62
+    Top = 44
+    Width = 360
+    Align = alTop
+    BevelOuter = bvNone
+    ClientHeight = 62
+    ClientWidth = 360
+    TabOrder = 1
+    object LblProvider: TLabel
+      Left = 10
+      Height = 15
+      Top = 8
+      Width = 60
+      Caption = 'Provedor:'
+      ParentColor = False
+    end
+    object CboProvider: TComboBox
+      Left = 74
+      Height = 23
+      Top = 4
+      Width = 276
+      ItemHeight = 15
+      Style = csDropDownList
+      TabOrder = 0
+    end
+    object LblApiKey: TLabel
+      Left = 10
+      Height = 15
+      Top = 36
+      Width = 60
+      Caption = 'API Key:'
+      ParentColor = False
+    end
+    object EdtApiKey: TEdit
+      Left = 74
+      Height = 23
+      Top = 32
+      Width = 276
+      EchoMode = emPassword
+      PasswordChar = '*'
+      TabOrder = 1
+    end
+  end
+  object MemoChat: TMemo
+    Left = 8
+    Height = 302
+    Top = 106
+    Width = 344
+    Align = alClient
+    BorderSpacing.Around = 8
+    ReadOnly = True
+    ScrollBars = ssVertical
+    TabOrder = 2
+  end
+  object PanelBottom: TPanel
+    Left = 0
+    Height = 44
+    Top = 416
+    Width = 360
+    Align = alBottom
+    BevelOuter = bvNone
+    ClientHeight = 44
+    ClientWidth = 360
+    TabOrder = 3
+    object EdtPrompt: TEdit
+      Left = 8
+      Height = 25
+      Top = 9
+      Width = 266
+      Anchors = [akTop, akLeft, akRight]
+      OnKeyDown = EdtPromptKeyDown
+      TabOrder = 0
+      TextHint = 'Pergunte ao TCHATGPT...'
+    end
+    object BtnSend: TButton
+      Left = 282
+      Height = 25
+      Top = 9
+      Width = 70
+      Anchors = [akTop, akRight]
+      Caption = 'Enviar'
+      OnClick = BtnSendClick
+      TabOrder = 1
+    end
+  end
+end

@@ -36,7 +36,8 @@ try {
     // Limpeza oportunista de mensagens de sinalização antigas (> 10 minutos)
     if (mt_rand(1, 100) === 1) {
         try {
-            $pdo->exec("DELETE FROM signaling_messages WHERE created_at < DATE_SUB(NOW(), INTERVAL 10 MINUTE)");
+            $ago10m = db_ago_expr($pdo, 10, 'MINUTE');
+            $pdo->exec("DELETE FROM signaling_messages WHERE created_at < $ago10m");
         } catch (Throwable $cleanErr) {}
     }
 

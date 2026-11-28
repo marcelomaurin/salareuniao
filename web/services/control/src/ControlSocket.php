@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 declare(strict_types=1);
 
 namespace SalaReuniao\Control;
@@ -20,14 +20,8 @@ final class ControlSocket implements MessageComponentInterface
 
     public function __construct(private array $config)
     {
-        $db = $config['db'];
-        $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=%s',
-            $db['host'], $db['port'] ?? 3306, $db['name'], $db['charset'] ?? 'utf8mb4');
-        $this->pdo = new PDO($dsn, $db['user'], $db['pass'], [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
+        require_once __DIR__ . '/../../../lib/db.php';
+        $this->pdo = db_connect($config['db']);
         $this->clients = new SplObjectStorage();
     }
 
@@ -158,7 +152,7 @@ final class ControlSocket implements MessageComponentInterface
             $status = (string)($data['status'] ?? 'applied');
             if ($cmdId !== '') {
                 try {
-                    $st = $this->pdo->prepare("UPDATE room_control_audit SET status = ?, result_ack = ? WHERE command_id = ? LIMIT 1");
+                    $st = $this->pdo->prepare("UPDATE room_control_audit SET status = ?, result_ack = ? WHERE command_id = ?");
                     $st->execute([
                         substr($status, 0, 30),
                         json_encode($data, JSON_UNESCAPED_UNICODE),
@@ -320,17 +314,31 @@ final class ControlSocket implements MessageComponentInterface
                 // Modo Apresentação / Full (Tarefas 07, 14, 15, 23, 25)
                 case 'room.presentation.start':
                     $mediaType = in_array(($payload['media_type'] ?? ''), ['camera', 'screen'], true) ? $payload['media_type'] : 'camera';
-                    $this->pdo->prepare("
-                        INSERT INTO room_runtime_state (room_id, room_mode, active_presenter_key, presentation_media_type, presentation_started_at, state_version, updated_at)
-                        VALUES (?, 'presentation', ?, ?, NOW(), 1, NOW())
-                        ON DUPLICATE KEY UPDATE 
-                            room_mode = 'presentation',
-                            active_presenter_key = VALUES(active_presenter_key),
-                            presentation_media_type = VALUES(presentation_media_type),
-                            presentation_started_at = NOW(),
-                            state_version = state_version + 1,
-                            updated_at = NOW()
-                    ")->execute([$roomId, $targetKey, $mediaType]);
+                    if (db_is_pgsql($this->pdo)) {
+                        $this->pdo->prepare("
+                            INSERT INTO room_runtime_state (room_id, room_mode, active_presenter_key, presentation_media_type, presentation_started_at, state_version, updated_at)
+                            VALUES (?, 'presentation', ?, ?, NOW(), 1, NOW())
+                            ON CONFLICT (room_id) DO UPDATE SET
+                                room_mode = 'presentation',
+                                active_presenter_key = EXCLUDED.active_presenter_key,
+                                presentation_media_type = EXCLUDED.presentation_media_type,
+                                presentation_started_at = NOW(),
+                                state_version = room_runtime_state.state_version + 1,
+                                updated_at = NOW()
+                        ")->execute([$roomId, $targetKey, $mediaType]);
+                    } else {
+                        $this->pdo->prepare("
+                            INSERT INTO room_runtime_state (room_id, room_mode, active_presenter_key, presentation_media_type, presentation_started_at, state_version, updated_at)
+                            VALUES (?, 'presentation', ?, ?, NOW(), 1, NOW())
+                            ON DUPLICATE KEY UPDATE 
+                                room_mode = 'presentation',
+                                active_presenter_key = VALUES(active_presenter_key),
+                                presentation_media_type = VALUES(presentation_media_type),
+                                presentation_started_at = NOW(),
+                                state_version = state_version + 1,
+                                updated_at = NOW()
+                        ")->execute([$roomId, $targetKey, $mediaType]);
+                    }
 
                     // Modelo de transmissão única: apenas o apresentador ativo transmite vídeo
                     $this->pdo->prepare("UPDATE room_presence SET video_granted = 0 WHERE room_id = ? AND participant_key != ?")

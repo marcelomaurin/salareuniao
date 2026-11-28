@@ -1,6 +1,8 @@
 <?php
 require __DIR__.'/lib/bootstrap.php';
 require __DIR__.'/lib/invitations.php';
+require_once __DIR__.'/lib/room_access.php';
+room_ensure_schema($pdo);
 
 $user=require_login();
 $id=(int)($_GET['id']??$_POST['id']??0);
@@ -36,6 +38,8 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
     verify_csrf();
     $inviteId=(int)($_POST['invite_id']??0);
     $action=$_POST['action']??'';
+    if($action==='approve_invite')$action='approve';
+    if($action==='reject_invite')$action='reject';
 
     try{
         if($action==='edit'){
@@ -46,9 +50,10 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
             if($starts) $starts = str_replace('T', ' ', $starts);
             if($ends) $ends = str_replace('T', ' ', $ends);
             if($name==='') throw new RuntimeException('Informe o nome da reunião.');
-            $q=$pdo->prepare('UPDATE rooms SET name=?,description=?,starts_at=?,ends_at=? WHERE id=?');
-            $q->execute([$name,$description,$starts,$ends,$id]);
-            audit_log('room.edit','room',$id,['name'=>$name,'starts_at'=>$starts,'ends_at'=>$ends]);
+            $visibility=room_visibility_normalize($_POST['visibility']??($room['visibility']??'private'));
+            $q=$pdo->prepare('UPDATE rooms SET name=?,description=?,starts_at=?,ends_at=?,visibility=? WHERE id=?');
+            $q->execute([$name,$description,$starts,$ends,$visibility,$id]);
+            audit_log('room.edit','room',$id,['name'=>$name,'starts_at'=>$starts,'ends_at'=>$ends,'visibility'=>$visibility]);
             $msg='Dados da reunião atualizados com sucesso.';
         }elseif($action==='regenerate_join_token'){
             $newJoinToken = bin2hex(random_bytes(32));
@@ -80,7 +85,11 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
                 throw new RuntimeException('Este usuário (' . htmlspecialchars($targetUser['name']) . ') já é administrador desta sala.');
             }
 
-            $stAdd = $pdo->prepare("INSERT IGNORE INTO room_admins (room_id, user_id) VALUES (?, ?)");
+            if (db_is_pgsql($pdo)) {
+                $stAdd = $pdo->prepare("INSERT INTO room_admins (room_id, user_id) VALUES (?, ?) ON CONFLICT (room_id, user_id) DO NOTHING");
+            } else {
+                $stAdd = $pdo->prepare("INSERT IGNORE INTO room_admins (room_id, user_id) VALUES (?, ?)");
+            }
             $stAdd->execute([$id, $targetUserId]);
 
             // Garante que o administrador tenha convite aprovado para entrar diretamente
@@ -108,19 +117,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
         }elseif($action==='add_invites'){
             if($room['status']==='cancelled') throw new RuntimeException('Não é possível convidar pessoas para uma reunião cancelada.');
             $emails=preg_split('/[\s,;]+/',trim($_POST['emails']??''),-1,PREG_SPLIT_NO_EMPTY);
-            $added=0;
-            foreach(array_unique($emails) as $email){
-                $email=strtolower(trim($email));
-                if(!filter_var($email,FILTER_VALIDATE_EMAIL)||$email===strtolower($room['owner_email'])) continue;
-                $exists=$pdo->prepare("SELECT id FROM room_invites WHERE room_id=? AND email=? AND status<>'rejected' LIMIT 1");
-                $exists->execute([$id,$email]);
-                if($exists->fetch()) continue;
-                $token=bin2hex(random_bytes(32));
-                $ins=$pdo->prepare("INSERT INTO room_invites(room_id,email,token,status) VALUES(?,?,?,'invited')");
-                $ins->execute([$id,$email,$token]);
-                send_room_invite_mail($config,$room,$email,$token);
-                $added++;
-            }
+            $added=room_invite_emails($pdo,$config,$room,$emails)['added'];
             audit_log('room.invites_add','room',$id,['count'=>$added]);
             $msg=$added.' novo(s) convite(s) enviado(s).';
         }elseif($action==='resend'){
@@ -149,14 +146,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
             $msg='Sala aberta com sucesso.';
         }elseif(in_array($action,['close','cancel'],true) || ($action==='set_status' && in_array($_POST['status']??'',['closed','cancelled'],true))){
             $newStatus=($action==='cancel'||($_POST['status']??'')==='cancelled')?'cancelled':'closed';
-            $pdo->beginTransaction();
-            $pdo->prepare('UPDATE room_attendance a JOIN room_presence p ON p.room_id=a.room_id AND p.participant_key=a.participant_key SET a.left_at=p.last_seen_at,a.duration_seconds=TIMESTAMPDIFF(SECOND,a.joined_at,p.last_seen_at) WHERE a.room_id=? AND a.left_at IS NULL')->execute([$id]);
-            $pdo->prepare("UPDATE rooms SET status=?,ends_at=NOW() WHERE id=?")->execute([$newStatus,$id]);
-            $pdo->prepare('DELETE FROM room_presence WHERE room_id=?')->execute([$id]);
-            $sig=$pdo->prepare("INSERT INTO signaling_messages(room_id,sender_key,recipient_key,message_type,payload)
-                                SELECT ?,?,participant_key,'leave',JSON_OBJECT('roomEnded',true,'cancelled',?) FROM room_invites WHERE room_id=? AND participant_key IS NOT NULL AND participant_key<>?");
-            $sig->execute([$id,$hostInvite['participant_key'],$action==='cancel'?1:0,$id,$hostInvite['participant_key']]);
-            $pdo->commit();
+            room_close($pdo,$id,(string)$hostInvite['participant_key'],$newStatus==='cancelled');
             if($action==='cancel'){
                 $emails=$pdo->prepare("SELECT DISTINCT email FROM room_invites WHERE room_id=? AND email<>?");
                 $emails->execute([$id,strtolower($room['owner_email'])]);
@@ -166,20 +156,10 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
             }
             audit_log($action==='cancel'?'room.cancel':'room.close','room',$id);
             $msg=$action==='cancel'?'Reunião cancelada e convidados notificados.':'Reunião encerrada.';
-        }elseif($action==='remove'){
-            $target=$pdo->prepare('SELECT participant_key FROM room_invites WHERE id=? AND room_id=?');
-            $target->execute([$inviteId,$id]);$t=$target->fetch();
-            if($t&&$t['participant_key']&&(int)$inviteId!==(int)$hostInvite['id']){
-                $left=date('Y-m-d H:i:s');
-                $pdo->prepare("UPDATE room_attendance SET left_at=?,duration_seconds=TIMESTAMPDIFF(SECOND,joined_at,?) WHERE room_id=? AND participant_key=? AND left_at IS NULL ORDER BY id DESC LIMIT 1")
-                    ->execute([$left,$left,$id,$t['participant_key']]);
-                $pdo->prepare("UPDATE room_invites SET status='rejected' WHERE id=? AND room_id=?")->execute([$inviteId,$id]);
-                $pdo->prepare('DELETE FROM room_presence WHERE room_id=? AND participant_key=?')->execute([$id,$t['participant_key']]);
-                $sig=$pdo->prepare("INSERT INTO signaling_messages(room_id,sender_key,recipient_key,message_type,payload) VALUES(?,?,?,'leave',JSON_OBJECT('removed',true))");
-                $sig->execute([$id,$hostInvite['participant_key'],$t['participant_key']]);
-                audit_log('room.participant_remove','invite',$inviteId,['room_id'=>$id]);
-                $msg='Participante removido.';
-            }
+        }elseif($action==='remove'||$action==='revoke'){
+            if(!room_revoke_invite($pdo,$id,$inviteId,(string)$hostInvite['participant_key'],(int)$room['owner_user_id'])) throw new RuntimeException('Este convite não pode ser revogado.');
+            audit_log('room.invite_revoke','invite',$inviteId,['room_id'=>$id]);
+            $msg=$action==='remove'?'Participante removido.':'Convite revogado.';
         }
     }catch(Throwable $e){
         if($pdo->inTransaction())$pdo->rollBack();
@@ -188,8 +168,9 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
     $room=load_room_for_manager($pdo,$user,$id);
 }
 
+$ago20s = db_ago_expr($pdo, 20, 'SECOND');
 $inv=$pdo->prepare("SELECT i.*,p.last_seen_at,p.mic_enabled,p.cam_enabled,p.screen_sharing,
-                    (p.last_seen_at>=DATE_SUB(NOW(),INTERVAL 20 SECOND)) online
+                    (p.last_seen_at>=$ago20s) online
                     FROM room_invites i
                     LEFT JOIN room_presence p ON p.room_id=i.room_id AND p.participant_key=i.participant_key
                     WHERE i.room_id=? ORDER BY i.created_at");
@@ -244,18 +225,18 @@ $availableUsers = $stUsers ? $stUsers->fetchAll() : [];
       flex-wrap: wrap;
     }
   </style>
-</head>
+<?= site_head_tags() ?></head>
 <body>
 
   <!-- Topbar -->
   <header class="sr-topbar">
     <div class="sr-topbar-inner">
       <div class="sr-brand">
-        <div class="sr-brand-logo">M</div>
+        <?= site_logo_html() ?>
         <div class="sr-brand-title"><?=e($room['name'])?> <span style="font-weight: 400; font-size: 0.9rem; color: var(--text-muted);">&bull; Gestão do Anfitrião</span></div>
       </div>
       <div class="sr-nav-links">
-        <a href="../" class="sr-btn sr-btn-secondary sr-btn-sm">&larr; Portal Principal</a>
+        <a href="<?= e(portal_url()) ?>" class="sr-btn sr-btn-secondary sr-btn-sm">&larr; Portal Principal</a>
         <a href="index.php" class="sr-btn sr-btn-secondary sr-btn-sm">Central de Salas</a>
         <?php if (!empty($hostInvite['token']) && $room['status'] === 'open'): ?>
           <a href="room.php?token=<?=urlencode($hostInvite['token'])?>" class="sr-btn sr-btn-primary sr-btn-sm">
@@ -292,6 +273,9 @@ $availableUsers = $stUsers ? $stUsers->fetchAll() : [];
             <span class="sr-badge <?=$badgeClass?>">
               <?php if ($isOpen): ?><span class="sr-pulse-dot"></span><?php endif; ?>
               Status: <?=strtoupper(e($room['status']))?>
+            </span>
+            <span class="sr-badge" style="background: rgba(148,163,184,.12); color: #cbd5e1;" title="<?=room_is_public($room)?'Qualquer pessoa com o link entra direto':'Usuários veem a sala, mas só entram por convite'?>">
+              <?=room_is_public($room)?'🌐 Pública':'🔒 Privada'?>
             </span>
           </div>
           <?php if (!empty($room['description'])): ?>
@@ -546,6 +530,16 @@ $availableUsers = $stUsers ? $stUsers->fetchAll() : [];
                     </form>
                   <?php endif; ?>
 
+                  <?php if (!$isHost && $inv['status'] !== 'rejected'): ?>
+                    <form method="post" style="display: inline;" onsubmit="return confirm('Revogar este convite? Se a pessoa estiver na sala, ela será desconectada.');">
+                      <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
+                      <input type="hidden" name="id" value="<?=$id?>">
+                      <input type="hidden" name="invite_id" value="<?=(int)$inv['id']?>">
+                      <input type="hidden" name="action" value="revoke">
+                      <button type="submit" class="sr-btn sr-btn-secondary sr-btn-sm" style="color: #fca5a5;">Revogar</button>
+                    </form>
+                  <?php endif; ?>
+
                   <?php if (!empty($inv['token'])): ?>
                     <?php
                       $invUrl = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https' : 'http') . '://' . $_SERVER['HTTP_HOST'] . rtrim(dirname($_SERVER['SCRIPT_NAME']), '/\\') . '/room.php?token=' . urlencode($inv['token']);
@@ -639,6 +633,14 @@ $availableUsers = $stUsers ? $stUsers->fetchAll() : [];
           <div style="margin-bottom: 16px;">
             <label class="sr-label" for="edit_room_description">Descrição / Pauta da Reunião</label>
             <textarea id="edit_room_description" name="description" class="sr-textarea" rows="3" placeholder="Pauta ou descrição dos tópicos abordados..."><?=e($room['description'] ?? '')?></textarea>
+          </div>
+
+          <div style="margin-bottom: 16px;">
+            <label class="sr-label" for="edit_visibility">Quem pode entrar</label>
+            <select id="edit_visibility" name="visibility" class="sr-input">
+              <option value="private" <?=room_is_public($room)?'':'selected'?>>🔒 Privada: usuários veem a sala, mas só entram por convite</option>
+              <option value="public" <?=room_is_public($room)?'selected':''?>>🌐 Pública: qualquer pessoa com o link entra direto</option>
+            </select>
           </div>
 
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 24px;">

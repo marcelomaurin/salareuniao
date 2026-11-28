@@ -1,5 +1,6 @@
 <?php
 require __DIR__.'/lib/bootstrap.php';
+require_once __DIR__.'/lib/admin_layout.php';
 $admin=require_admin();
 $message='';$error='';$issuedToken=null;
 
@@ -35,7 +36,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
         }elseif($action==='toggle'){
             $id=(int)($_POST['device_id']??0);
             $active=(int)($_POST['active']??0);
-            $pdo->prepare("UPDATE devices SET active=?,status=IF(?=1,status,'offline') WHERE id=?")->execute([$active,$active,$id]);
+            $pdo->prepare("UPDATE devices SET active=?,status=CASE WHEN ?=1 THEN status ELSE 'offline' END WHERE id=?")->execute([$active,$active,$id]);
             audit_log('device.toggle_active','device',$id,['active'=>(bool)$active]);
             $message=$active?'Dispositivo ativado.':'Dispositivo desativado.';
         }elseif($action==='bind'){
@@ -58,15 +59,13 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
         $error=$e->getMessage();
     }
 }
-$devices=$pdo->query("SELECT d.*,r.name room_name,(d.last_seen_at IS NOT NULL AND d.last_seen_at>=DATE_SUB(NOW(),INTERVAL 90 SECOND)) online FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY d.name")->fetchAll();
+$ago90s=db_ago_expr($pdo,90,'SECOND');
+$devices=$pdo->query("SELECT d.*,r.name room_name,(d.last_seen_at IS NOT NULL AND d.last_seen_at>=$ago90s) online FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY d.name")->fetchAll();
 $rooms=$pdo->query("SELECT id,name,status FROM rooms WHERE status IN('scheduled','open') ORDER BY starts_at IS NULL,starts_at,created_at DESC LIMIT 300")->fetchAll();
 $fwActive=$pdo->query("SELECT id,version FROM firmware_releases WHERE device_type='esp32' AND active=1 ORDER BY created_at DESC LIMIT 1")->fetch();
 $esp32Target=(string)($fwActive['version']??($config['firmware']['esp32_target_version']??''));
 ?>
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dispositivos</title>
-<style>body{font-family:Arial,sans-serif;margin:24px;background:#f6f7f9;color:#1f2937}.panel{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:14px 0;overflow:auto}table{border-collapse:collapse;width:100%;min-width:900px}th,td{padding:8px;border-bottom:1px solid #eee;text-align:left}input,select{padding:8px}.ok{background:#dcfce7;padding:10px;border-radius:8px}.err{background:#fee2e2;padding:10px;border-radius:8px}.token{word-break:break-all;background:#111827;color:#fff;padding:12px;border-radius:8px}.online{color:#15803d;font-weight:bold}.oldfw{color:#b91c1c;font-weight:bold}.fwok{color:#15803d}</style></head><body>
-<h1>Dispositivos</h1>
-<p><a href="admin.php">Voltar à administração</a> · <a href="admin_firmware.php">Gerenciar firmware</a></p>
+<?php admin_layout_start('Dispositivos & Terminais','admin_devices.php',$admin,'Controladores de sala ESP32 e terminais cadastrados.',['admin_firmware.php'=>'💾 Gerenciar firmware','admin.php'=>'← Voltar à administração']); ?>
 <?php if($message):?><p class="ok"><?=e($message)?></p><?php endif;?><?php if($error):?><p class="err"><?=e($error)?></p><?php endif;?>
 <?php if($issuedToken):?><div class="panel"><h2>Token emitido</h2><div class="token"><?=e($issuedToken)?></div><p>Use como <code>Authorization: Bearer TOKEN</code>.</p></div><?php endif;?>
 
@@ -97,4 +96,4 @@ $esp32Target=(string)($fwActive['version']??($config['firmware']['esp32_target_v
 <input name="command_value" placeholder="valor opcional" size="14"><button>Enviar comando</button></form>
 </td></tr><?php endforeach;?>
 </tbody></table></div>
-</body></html>
+<?php admin_layout_end(); ?>

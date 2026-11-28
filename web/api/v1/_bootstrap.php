@@ -9,19 +9,9 @@ if(!is_file($configFile)){
     exit;
 }
 $config=require $configFile;
+require_once __DIR__.'/../../lib/db.php';
 
-$dsn=sprintf(
-    'mysql:host=%s;port=%d;dbname=%s;charset=%s',
-    $config['db']['host'],
-    $config['db']['port']??3306,
-    $config['db']['name'],
-    $config['db']['charset']??'utf8mb4'
-);
-$pdo=new PDO($dsn,$config['db']['user'],$config['db']['pass'],[
-    PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
-    PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,
-    PDO::ATTR_EMULATE_PREPARES=>false,
-]);
+$pdo=db_connect($config['db']);
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -37,7 +27,9 @@ function api_input(): array {
     if($raw===false||trim($raw)==='')return [];
     $data=json_decode($raw,true);
     if(!is_array($data))api_json(['ok'=>false,'error'=>'invalid_json'],400);
-    return $data;
+    // Clientes que enviam UTF-8 codificado duas vezes ("ReuniÃ£o") são corrigidos aqui
+    require_once __DIR__.'/../../lib/text_fix.php';
+    return utf8_fix_mojibake_deep($data);
 }
 
 function api_require_method(string ...$allowed): void {

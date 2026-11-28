@@ -14,7 +14,7 @@ $reason = trim((string)($_GET['reason'] ?? ''));
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Acesso Encerrado - Maurinsoft Sala Reunião</title>
+  <title>Acesso Encerrado - <?= e(site_name()) ?></title>
   <link rel="stylesheet" href="assets/css/salareuniao.css">
   <style>
     body {
@@ -94,7 +94,7 @@ $reason = trim((string)($_GET['reason'] ?? ''));
       gap: 10px;
     }
   </style>
-</head>
+<?= site_head_tags() ?></head>
 <body>
 
   <div class="sr-kicked-card">
@@ -121,7 +121,7 @@ $reason = trim((string)($_GET['reason'] ?? ''));
       <a href="index.php" class="sr-btn sr-btn-primary" style="padding: 12px 20px; font-size: 0.95rem; font-weight: 600; text-decoration: none;">
         Voltar para a Página Inicial
       </a>
-      <a href="../" class="sr-btn sr-btn-secondary" style="padding: 10px 18px; font-size: 0.88rem; text-decoration: none;">
+      <a href="<?= e(portal_url()) ?>" class="sr-btn sr-btn-secondary" style="padding: 10px 18px; font-size: 0.88rem; text-decoration: none;">
         Portal Maurinsoft
       </a>
     </div>

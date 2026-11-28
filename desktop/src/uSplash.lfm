@@ -1,0 +1,86 @@
+object FormSplash: TFormSplash
+  Left = 400
+  Height = 270
+  Top = 250
+  Width = 340
+  BorderStyle = bsNone
+  Caption = 'Sala Reunião'
+  ClientHeight = 270
+  ClientWidth = 340
+  Color = 15526372
+  OnCreate = FormCreate
+  Position = poScreenCenter
+  LCLVersion = '3.0.0.0'
+  object PanelBorder: TPanel
+    Left = 0
+    Height = 270
+    Top = 0
+    Width = 340
+    Align = alClient
+    BevelOuter = bvRaised
+    BevelWidth = 2
+    ClientHeight = 270
+    ClientWidth = 340
+    TabOrder = 0
+    object PaintBoxSplash: TPaintBox
+      Left = 12
+      Height = 110
+      Top = 12
+      Width = 316
+      OnPaint = PaintBoxSplashPaint
+    end
+    object LblTitle: TLabel
+      Left = 12
+      Height = 25
+      Top = 132
+      Width = 316
+      Alignment = taCenter
+      AutoSize = False
+      Caption = 'Sala Reunião'
+      Font.Color = 10502160
+      Font.Height = -19
+      Font.Style = [fsBold]
+      ParentColor = False
+      ParentFont = False
+    end
+    object LblSubtitle: TLabel
+      Left = 12
+      Height = 18
+      Top = 160
+      Width = 316
+      Alignment = taCenter
+      AutoSize = False
+      Caption = 'Cliente Desktop · Sala Reunião + TCHATGPT'
+      Font.Color = 6512227
+      Font.Height = -12
+      ParentColor = False
+      ParentFont = False
+    end
+    object ProgressBar1: TProgressBar
+      Left = 24
+      Height = 18
+      Top = 196
+      Width = 292
+      TabOrder = 0
+    end
+    object LblStatus: TLabel
+      Left = 24
+      Height = 18
+      Top = 224
+      Width = 292
+      Alignment = taCenter
+      AutoSize = False
+      Caption = 'Inicializando...'
+      Font.Color = 2236962
+      Font.Height = -11
+      ParentColor = False
+      ParentFont = False
+    end
+  end
+  object TimerSplash: TTimer
+    Interval = 65
+    OnTimer = TimerSplashTimer
+    Left = 288
+    Top = 16
+  end
+end

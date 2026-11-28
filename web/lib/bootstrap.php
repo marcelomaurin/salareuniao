@@ -7,6 +7,8 @@ if (!is_file($configFile)) {
     exit('Crie salareuniao/config.php a partir de config.example.php');
 }
 $config = require $configFile;
+require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/branding.php';
 
 $isApiRequest = defined('IS_API')
     || (isset($_SERVER['REQUEST_URI']) && (strpos($_SERVER['REQUEST_URI'], '/api/') !== false))
@@ -34,18 +36,7 @@ function get_pdo(): PDO {
     if (isset($pdo) && $pdo instanceof PDO) {
         return $pdo;
     }
-    $dsn = sprintf(
-        'mysql:host=%s;port=%d;dbname=%s;charset=%s',
-        $config['db']['host'],
-        $config['db']['port'] ?? 3306,
-        $config['db']['name'],
-        $config['db']['charset'] ?? 'utf8mb4'
-    );
-    $pdo = new PDO($dsn, $config['db']['user'], $config['db']['pass'], [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        PDO::ATTR_EMULATE_PREPARES => false,
-    ]);
+    $pdo = db_connect($config['db']);
     return $pdo;
 }
 
@@ -54,13 +45,28 @@ try {
 
     // Garante colunas de Pedir a Palavra, Limite de Vídeo e Permissões na tabela room_presence (apenas fora de APIs)
     if (!$isApiRequest) {
-        try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN hand_raised TINYINT(1) NOT NULL DEFAULT 0"); } catch (Throwable $e) {}
-    try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN hand_requested_at DATETIME NULL"); } catch (Throwable $e) {}
-    try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN video_granted TINYINT(1) NOT NULL DEFAULT 0"); } catch (Throwable $e) {}
-    try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN granted_at DATETIME NULL"); } catch (Throwable $e) {}
-    try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN video_admin_allowed TINYINT(1) NOT NULL DEFAULT 1"); } catch (Throwable $e) {}
-    try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN audio_admin_allowed TINYINT(1) NOT NULL DEFAULT 1"); } catch (Throwable $e) {}
-    try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN screen_admin_allowed TINYINT(1) NOT NULL DEFAULT 0"); } catch (Throwable $e) {}
+        if (db_is_pgsql($pdo)) {
+            $cols = [
+                'hand_raised SMALLINT NOT NULL DEFAULT 0',
+                'hand_requested_at TIMESTAMP NULL',
+                'video_granted SMALLINT NOT NULL DEFAULT 0',
+                'granted_at TIMESTAMP NULL',
+                'video_admin_allowed SMALLINT NOT NULL DEFAULT 1',
+                'audio_admin_allowed SMALLINT NOT NULL DEFAULT 1',
+                'screen_admin_allowed SMALLINT NOT NULL DEFAULT 0',
+            ];
+            foreach ($cols as $colDef) {
+                try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN IF NOT EXISTS $colDef"); } catch (Throwable $e) {}
+            }
+        } else {
+            try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN hand_raised TINYINT(1) NOT NULL DEFAULT 0"); } catch (Throwable $e) {}
+            try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN hand_requested_at DATETIME NULL"); } catch (Throwable $e) {}
+            try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN video_granted TINYINT(1) NOT NULL DEFAULT 0"); } catch (Throwable $e) {}
+            try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN granted_at DATETIME NULL"); } catch (Throwable $e) {}
+            try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN video_admin_allowed TINYINT(1) NOT NULL DEFAULT 1"); } catch (Throwable $e) {}
+            try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN audio_admin_allowed TINYINT(1) NOT NULL DEFAULT 1"); } catch (Throwable $e) {}
+            try { $pdo->exec("ALTER TABLE room_presence ADD COLUMN screen_admin_allowed TINYINT(1) NOT NULL DEFAULT 0"); } catch (Throwable $e) {}
+        }
     }
 } catch (Throwable $e) {
     http_response_code(500);
@@ -81,7 +87,8 @@ try {
 }
 
 // Auto-provisioning de tabelas essenciais (executado apenas em páginas web, nunca em APIs de alta frequência)
-if (!$isApiRequest) {
+// PostgreSQL: o esquema vem de sql/*_pgsql.sql (este bloco usa sintaxe MySQL)
+if (!$isApiRequest && !db_is_pgsql($pdo)) {
 try {
     $pdo->exec("
         CREATE TABLE IF NOT EXISTS users (
@@ -356,9 +363,15 @@ try {
 
     // Inicializa parâmetros essenciais do sistema
     try {
-        $stParam = $pdo->prepare("INSERT INTO system_parameters (parameter_key, parameter_value, parameter_type, description, updated_at)
-            VALUES ('webrtc.max_mesh_participants', '4', 'integer', 'Quantidade máxima recomendada de participantes para operação WebRTC Mesh.', NOW())
-            ON DUPLICATE KEY UPDATE description = VALUES(description)");
+        if (db_is_pgsql($pdo)) {
+            $stParam = $pdo->prepare("INSERT INTO system_parameters (parameter_key, parameter_value, parameter_type, description, updated_at)
+                VALUES ('webrtc.max_mesh_participants', '4', 'integer', 'Quantidade máxima recomendada de participantes para operação WebRTC Mesh.', NOW())
+                ON CONFLICT (parameter_key) DO UPDATE SET description = EXCLUDED.description");
+        } else {
+            $stParam = $pdo->prepare("INSERT INTO system_parameters (parameter_key, parameter_value, parameter_type, description, updated_at)
+                VALUES ('webrtc.max_mesh_participants', '4', 'integer', 'Quantidade máxima recomendada de participantes para operação WebRTC Mesh.', NOW())
+                ON DUPLICATE KEY UPDATE description = VALUES(description)");
+        }
         $stParam->execute();
     } catch (Throwable $e) {}
 }
@@ -494,6 +507,18 @@ function is_ip_banned_in_room(PDO $pdo, int $roomId, string $ip): bool {
 function ban_ip_in_room(PDO $pdo, int $roomId, string $ip, ?string $displayName = null, ?int $inviteId = null, ?int $bannedByUserId = null, ?string $reason = null): bool {
     if ($roomId <= 0 || $ip === '') return false;
     try {
+        if (db_is_pgsql($pdo)) {
+            $chk = $pdo->prepare("SELECT id FROM room_bans WHERE room_id = ? AND ip_address = ? LIMIT 1");
+            $chk->execute([$roomId, $ip]);
+            $existingId = $chk->fetchColumn();
+            if ($existingId) {
+                $st = $pdo->prepare("UPDATE room_bans SET active = 1, display_name = ?, banned_by_user_id = ?, reason = ?, created_at = NOW() WHERE id = ?");
+                return $st->execute([$displayName, $bannedByUserId, $reason, $existingId]);
+            }
+            $st = $pdo->prepare("INSERT INTO room_bans (room_id, ip_address, display_name, original_invite_id, banned_by_user_id, reason, active, created_at)
+                                 VALUES (?, ?, ?, ?, ?, ?, 1, NOW())");
+            return $st->execute([$roomId, $ip, $displayName, $inviteId, $bannedByUserId, $reason]);
+        }
         $st = $pdo->prepare("INSERT INTO room_bans (room_id, ip_address, display_name, original_invite_id, banned_by_user_id, reason, active, created_at)
                              VALUES (?, ?, ?, ?, ?, ?, 1, NOW())
                              ON DUPLICATE KEY UPDATE active = 1, display_name = VALUES(display_name), banned_by_user_id = VALUES(banned_by_user_id), reason = VALUES(reason), created_at = NOW()");
@@ -683,16 +708,29 @@ function set_system_parameter(string $key, mixed $value, ?string $type = null, ?
             $type = is_int($value) ? 'integer' : (is_bool($value) ? 'boolean' : (is_array($value) ? 'json' : 'string'));
         }
         $strValue = is_array($value) ? json_encode($value, JSON_UNESCAPED_UNICODE) : (string)$value;
-        $st = $pdo->prepare("
-            INSERT INTO system_parameters (parameter_key, parameter_value, parameter_type, description, updated_at, updated_by)
-            VALUES (?, ?, ?, ?, NOW(), ?)
-            ON DUPLICATE KEY UPDATE 
-                parameter_value = VALUES(parameter_value),
-                parameter_type = VALUES(parameter_type),
-                description = COALESCE(VALUES(description), description),
-                updated_at = NOW(),
-                updated_by = VALUES(updated_by)
-        ");
+        if (db_is_pgsql($pdo)) {
+            $st = $pdo->prepare("
+                INSERT INTO system_parameters (parameter_key, parameter_value, parameter_type, description, updated_at, updated_by)
+                VALUES (?, ?, ?, ?, NOW(), ?)
+                ON CONFLICT (parameter_key) DO UPDATE SET
+                    parameter_value = EXCLUDED.parameter_value,
+                    parameter_type = EXCLUDED.parameter_type,
+                    description = COALESCE(EXCLUDED.description, system_parameters.description),
+                    updated_at = NOW(),
+                    updated_by = EXCLUDED.updated_by
+            ");
+        } else {
+            $st = $pdo->prepare("
+                INSERT INTO system_parameters (parameter_key, parameter_value, parameter_type, description, updated_at, updated_by)
+                VALUES (?, ?, ?, ?, NOW(), ?)
+                ON DUPLICATE KEY UPDATE 
+                    parameter_value = VALUES(parameter_value),
+                    parameter_type = VALUES(parameter_type),
+                    description = COALESCE(VALUES(description), description),
+                    updated_at = NOW(),
+                    updated_by = VALUES(updated_by)
+            ");
+        }
         return $st->execute([$key, $strValue, $type, $description, $userId]);
     } catch (Throwable $e) {
         error_log('set_system_parameter error: ' . $e->getMessage());
@@ -725,7 +763,11 @@ function get_room_runtime_state(int $roomId): array {
                 'state_version' => (int)($row['state_version'] ?? 1),
             ];
         }
-        $ins = $pdo->prepare("INSERT INTO room_runtime_state (room_id, room_mode, state_version, updated_at) VALUES (?, 'normal', 1, NOW()) ON DUPLICATE KEY UPDATE updated_at = NOW()");
+        if (db_is_pgsql($pdo)) {
+            $ins = $pdo->prepare("INSERT INTO room_runtime_state (room_id, room_mode, state_version, updated_at) VALUES (?, 'normal', 1, NOW()) ON CONFLICT (room_id) DO UPDATE SET updated_at = NOW()");
+        } else {
+            $ins = $pdo->prepare("INSERT INTO room_runtime_state (room_id, room_mode, state_version, updated_at) VALUES (?, 'normal', 1, NOW()) ON DUPLICATE KEY UPDATE updated_at = NOW()");
+        }
         $ins->execute([$roomId]);
         return $default;
     } catch (Throwable $e) {
@@ -738,17 +780,31 @@ function set_room_presentation(int $roomId, string $presenterKey, string $mediaT
     if (!$pdo) return get_room_runtime_state($roomId);
     $mediaType = in_array($mediaType, ['camera', 'screen'], true) ? $mediaType : 'camera';
     try {
-        $st = $pdo->prepare("
-            INSERT INTO room_runtime_state (room_id, room_mode, active_presenter_key, presentation_media_type, presentation_started_at, state_version, updated_at)
-            VALUES (?, 'presentation', ?, ?, NOW(), 1, NOW())
-            ON DUPLICATE KEY UPDATE 
-                room_mode = 'presentation',
-                active_presenter_key = VALUES(active_presenter_key),
-                presentation_media_type = VALUES(presentation_media_type),
-                presentation_started_at = NOW(),
-                state_version = state_version + 1,
-                updated_at = NOW()
-        ");
+        if (db_is_pgsql($pdo)) {
+            $st = $pdo->prepare("
+                INSERT INTO room_runtime_state (room_id, room_mode, active_presenter_key, presentation_media_type, presentation_started_at, state_version, updated_at)
+                VALUES (?, 'presentation', ?, ?, NOW(), 1, NOW())
+                ON CONFLICT (room_id) DO UPDATE SET
+                    room_mode = 'presentation',
+                    active_presenter_key = EXCLUDED.active_presenter_key,
+                    presentation_media_type = EXCLUDED.presentation_media_type,
+                    presentation_started_at = NOW(),
+                    state_version = room_runtime_state.state_version + 1,
+                    updated_at = NOW()
+            ");
+        } else {
+            $st = $pdo->prepare("
+                INSERT INTO room_runtime_state (room_id, room_mode, active_presenter_key, presentation_media_type, presentation_started_at, state_version, updated_at)
+                VALUES (?, 'presentation', ?, ?, NOW(), 1, NOW())
+                ON DUPLICATE KEY UPDATE 
+                    room_mode = 'presentation',
+                    active_presenter_key = VALUES(active_presenter_key),
+                    presentation_media_type = VALUES(presentation_media_type),
+                    presentation_started_at = NOW(),
+                    state_version = state_version + 1,
+                    updated_at = NOW()
+            ");
+        }
         $st->execute([$roomId, $presenterKey, $mediaType]);
         return get_room_runtime_state($roomId);
     } catch (Throwable $e) {
@@ -802,3 +858,31 @@ function log_control_command(int $roomId, ?int $adminUserId, ?string $participan
     }
 }
 
+/**
+ * URL raiz da aplicação (config app.root_url / env SALA_ROOT_URL), sempre com "/" no final.
+ * Ex.: "http://172.17.241.200/salareuniao/". Se vazio, usa base_url.
+ */
+function root_url(): string {
+    global $config;
+    $url = trim((string)($config['app']['root_url'] ?? ''));
+    if ($url === '') {
+        $url = (string)($config['app']['base_url'] ?? '/salareuniao');
+    }
+    return rtrim($url, '/') . '/';
+}
+
+/**
+ * URL do botão "Portal Principal".
+ * Ordem: app.portal_url (env SALA_PORTAL_URL) > root_url() + "portal.php" (se existir) > root_url().
+ */
+function portal_url(): string {
+    global $config;
+    $url = trim((string)($config['app']['portal_url'] ?? ''));
+    if ($url !== '') {
+        return $url;
+    }
+    if (is_file(dirname(__DIR__) . '/portal.php')) {
+        return root_url() . 'portal.php';
+    }
+    return root_url();
+}

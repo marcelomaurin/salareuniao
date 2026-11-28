@@ -39,6 +39,9 @@ if($action==='open'){
     $pdo->prepare("UPDATE rooms SET status='cancelled',ends_at=NOW() WHERE id=?")->execute([$id]);
     $pdo->prepare('DELETE FROM room_presence WHERE room_id=?')->execute([$id]);
     api_audit($pdo,$u,'room.cancel','room',$id,['source'=>'api']);
+}elseif($action==='delete'){
+    $pdo->prepare('DELETE FROM rooms WHERE id=?')->execute([$id]);
+    api_audit($pdo,$u,'room.delete','room',$id,['source'=>'api']);
 }elseif($action==='update'){
     $name=trim((string)($in['name']??$room['name']));
     $description=(string)($in['description']??$room['description']);

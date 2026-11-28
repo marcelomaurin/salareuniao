@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/lib/bootstrap.php';
+require_once __DIR__ . '/lib/room_access.php';
 header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
 header("Pragma: no-cache");
 header("Expires: 0");
@@ -191,10 +192,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'clear
 
 // Busca salas do usuário (compatível com schema sem coluna role em room_invites)
 try {
+    $ago20s = db_ago_expr($pdo, 20, 'SECOND');
     $st = $pdo->prepare("
         SELECT r.*,
          (SELECT COUNT(*) FROM room_invites i WHERE i.room_id=r.id) invited,
-         (SELECT COUNT(*) FROM room_presence p WHERE p.room_id=r.id AND p.last_seen_at>=DATE_SUB(NOW(), INTERVAL 20 SECOND)) online,
+         (SELECT COUNT(*) FROM room_presence p WHERE p.room_id=r.id AND p.last_seen_at>=$ago20s) online,
          (SELECT token FROM room_invites i WHERE i.room_id=r.id AND i.status='approved' AND i.email=? ORDER BY i.id ASC LIMIT 1) host_token
         FROM rooms r
         WHERE r.owner_user_id=? OR EXISTS (SELECT 1 FROM room_admins ra WHERE ra.room_id=r.id AND ra.user_id=?)
@@ -206,8 +208,8 @@ try {
     $stats = $pdo->prepare("
         SELECT
          COUNT(*) total_rooms,
-         SUM(status='open') open_rooms,
-         SUM(status='scheduled') scheduled_rooms
+         SUM(CASE WHEN status='open' THEN 1 ELSE 0 END) open_rooms,
+         SUM(CASE WHEN status='scheduled' THEN 1 ELSE 0 END) scheduled_rooms
         FROM rooms WHERE owner_user_id=? OR EXISTS (SELECT 1 FROM room_admins ra WHERE ra.room_id=rooms.id AND ra.user_id=?)
     ");
     $stats->execute([$user['id'], $user['id']]);
@@ -229,7 +231,7 @@ try {
         . '<h2 style="color: #ef4444;">Erro ao carregar salas de reunião</h2>'
         . '<p style="color: #94a3b8;">Ocorreu uma falha na consulta ao banco de dados:</p>'
         . '<pre style="background: #1e293b; padding: 15px; border-radius: 8px; color: #fca5a5;">' . htmlspecialchars($e->getMessage()) . '</pre>'
-        . '<p><a href="../" style="color: #38bdf8;">&larr; Voltar ao Portal</a></p>'
+        . '<p><a href="' . e(portal_url()) . '" style="color: #38bdf8;">&larr; Voltar ao Portal</a></p>'
         . '</div>');
 }
 ?>
@@ -238,7 +240,7 @@ try {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Central de Videoconferências - Maurinsoft</title>
+  <title>Central de Videoconferências - <?= e(site_name()) ?></title>
   <link rel="stylesheet" href="assets/css/salareuniao.css?v=20260919_3">
   <style>
     .sr-rooms-grid {
@@ -343,64 +345,29 @@ try {
       #sr-toast { max-width: calc(100% - 24px); white-space: normal; text-align: center; }
     }
   </style>
-</head>
+<?= site_head_tags() ?></head>
 <body>
 
   <!-- Topbar -->
   <header class="sr-topbar">
     <div class="sr-topbar-inner">
       <div class="sr-brand">
-        <div class="sr-brand-logo">M</div>
+        <?= site_logo_html() ?>
         <div>
-          <div class="sr-brand-title">Maurinsoft <span style="font-weight: 400; color: var(--primary);">Sala Reunião</span></div>
+          <div class="sr-brand-title"><?= e(site_brand()) ?> <span style="font-weight: 400; color: var(--primary);"><?= e(site_product()) ?></span></div>
         </div>
         <span class="sr-brand-badge">WebRTC Pro</span>
       </div>
 
       <div class="sr-nav-links">
-        <a href="../" class="sr-btn sr-btn-secondary sr-btn-sm">&larr; Portal Principal</a>
+        <a href="<?= e(portal_url()) ?>" class="sr-btn sr-btn-secondary sr-btn-sm">&larr; Portal Principal</a>
         <?php if (!empty($user['role']) && $user['role'] === 'admin'): ?>
           <div class="sr-dropdown" id="adminDropdownContainer">
             <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" id="adminDropdownBtn" onclick="toggleAdminDropdown(event)">
               ⚙️ Administração <span style="font-size: 0.72rem; margin-left: 3px;">▼</span>
             </button>
             <div class="sr-dropdown-menu" id="adminDropdownMenu">
-              <div class="sr-dropdown-header">Funções Administrativas</div>
-              <a href="admin_users.php" class="sr-dropdown-item">
-                <span class="sr-dropdown-icon">👥</span>
-                <div>
-                  <div class="sr-dropdown-title">Usuários Cadastrados</div>
-                  <div class="sr-dropdown-desc">Gerenciamento de contas e perfis</div>
-                </div>
-              </a>
-              <a href="admin.php" class="sr-dropdown-item">
-                <span class="sr-dropdown-icon">📊</span>
-                <div>
-                  <div class="sr-dropdown-title">Painel WebRTC & Salas</div>
-                  <div class="sr-dropdown-desc">Telemetria ao vivo e monitoramento</div>
-                </div>
-              </a>
-              <a href="admin_devices.php" class="sr-dropdown-item">
-                <span class="sr-dropdown-icon">📟</span>
-                <div>
-                  <div class="sr-dropdown-title">Dispositivos & Terminais</div>
-                  <div class="sr-dropdown-desc">Controladores de sala ESP32</div>
-                </div>
-              </a>
-              <a href="admin_audit.php" class="sr-dropdown-item">
-                <span class="sr-dropdown-icon">📜</span>
-                <div>
-                  <div class="sr-dropdown-title">Auditoria do Sistema</div>
-                  <div class="sr-dropdown-desc">Logs de segurança e eventos</div>
-                </div>
-              </a>
-              <a href="admin_system.php" class="sr-dropdown-item">
-                <span class="sr-dropdown-icon">🛠️</span>
-                <div>
-                  <div class="sr-dropdown-title">Diagnóstico & Configurações</div>
-                  <div class="sr-dropdown-desc">SMTP, TURN e testes do ambiente</div>
-                </div>
-              </a>
+              <?php require_once __DIR__ . '/lib/admin_layout.php'; admin_layout_dropdown_items('index.php'); ?>
             </div>
           </div>
         <?php endif; ?>
@@ -434,8 +401,54 @@ try {
       </div>
     <?php endif; ?>
 
+    <?php
+    // Início do site: atalhos para as áreas (Videoconferência, Portal, Chat, Administração)
+    $hubPortals = null; $hubUnread = null;
+    try { $hq = $pdo->prepare('SELECT COUNT(*) FROM portal_members m JOIN portals p ON p.id = m.portal_id WHERE m.user_id = ? AND p.active = 1'); $hq->execute([(int)$user['id']]); $hubPortals = (int)$hq->fetchColumn(); } catch (Throwable $e) {}
+    try { $hq = $pdo->prepare('SELECT COUNT(*) FROM direct_messages WHERE recipient_id = ? AND read_at IS NULL'); $hq->execute([(int)$user['id']]); $hubUnread = (int)$hq->fetchColumn(); } catch (Throwable $e) {}
+    $hubIsAdmin = ($user['role'] ?? '') === 'admin';
+    ?>
+    <style>
+      .sr-hub-title { font-size: 1.5rem; font-weight: 700; margin-bottom: 4px; }
+      .sr-hub { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin: 16px 0 32px; }
+      .sr-hub-card { display: flex; flex-direction: column; gap: 6px; padding: 22px; border-radius: var(--radius-md); background: var(--bg-card); border: 1px solid var(--border-glass); color: var(--text-main); text-decoration: none; transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease; backdrop-filter: blur(12px); }
+      .sr-hub-card:hover { transform: translateY(-2px); border-color: var(--border-accent); box-shadow: var(--shadow-glow); }
+      .sr-hub-icon { font-size: 1.9rem; line-height: 1; margin-bottom: 6px; }
+      .sr-hub-name { font-size: 1.1rem; font-weight: 700; }
+      .sr-hub-desc { color: var(--text-muted); font-size: .86rem; line-height: 1.5; }
+      .sr-hub-meta { margin-top: auto; padding-top: 10px; color: var(--primary); font-size: .8rem; font-weight: 600; }
+    </style>
+    <section aria-label="Áreas do site">
+      <div class="sr-hub-title">Olá, <?= e(explode(' ', trim((string)$user['name']))[0] ?: (string)$user['name']) ?> 👋</div>
+      <p style="color: var(--text-muted);">Escolha por onde começar.</p>
+      <div class="sr-hub">
+        <a class="sr-hub-card" href="#videoconferencia">
+          <span class="sr-hub-icon">🎥</span><span class="sr-hub-name">Videoconferência</span>
+          <span class="sr-hub-desc">Inicie uma reunião agora, agende ou entre nas suas salas.</span>
+          <span class="sr-hub-meta">Minhas salas ↓</span>
+        </a>
+        <a class="sr-hub-card" href="portal.php">
+          <span class="sr-hub-icon">🏢</span><span class="sr-hub-name">Portal</span>
+          <span class="sr-hub-desc">Espaços de trabalho com documentos, notícias, conversas e conferências.</span>
+          <span class="sr-hub-meta"><?= $hubPortals === null ? 'Abrir' : ($hubPortals === 1 ? '1 portal' : $hubPortals . ' portais') ?> →</span>
+        </a>
+        <a class="sr-hub-card" href="chat.php">
+          <span class="sr-hub-icon">💬</span><span class="sr-hub-name">Chat</span>
+          <span class="sr-hub-desc">Conversas diretas com colegas e com o assistente de IA.</span>
+          <span class="sr-hub-meta"><?= $hubUnread ? $hubUnread . ' não lida(s)' : 'Abrir' ?> →</span>
+        </a>
+        <?php if ($hubIsAdmin): ?>
+        <a class="sr-hub-card" href="admin.php">
+          <span class="sr-hub-icon">⚙️</span><span class="sr-hub-name">Administração</span>
+          <span class="sr-hub-desc">Usuários, portais, dispositivos, configurações e testes.</span>
+          <span class="sr-hub-meta">Painel →</span>
+        </a>
+        <?php endif; ?>
+      </div>
+    </section>
+
     <!-- Hero Banner -->
-    <section class="sr-hero">
+    <section class="sr-hero" id="videoconferencia" style="scroll-margin-top: 90px;">
       <div>
         <h1 style="font-size: 1.85rem; margin-bottom: 8px;">Videoconferências Criptografadas em Tempo Real</h1>
         <p style="color: var(--text-muted); max-width: 650px;">
@@ -561,7 +574,7 @@ try {
                   <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" data-invite-url="<?=e($inviteLink)?>" onclick="copyInvite(this.dataset.inviteUrl)" title="Copiar Link de Convite">
                     📋 Copiar convite
                   </button>
-                  <a href="https://api.whatsapp.com/send?text=<?=urlencode('Convite para videoconferência Maurinsoft (' . $r['name'] . '): ' . $inviteLink)?>" target="_blank" class="sr-btn sr-btn-secondary sr-btn-sm" title="Enviar no WhatsApp">
+                  <a href="https://api.whatsapp.com/send?text=<?=urlencode('Convite para videoconferência ' . site_brand() . ' (' . $r['name'] . '): ' . $inviteLink)?>" target="_blank" class="sr-btn sr-btn-secondary sr-btn-sm" title="Enviar no WhatsApp">
                     💬 WhatsApp
                   </a>
                 <?php endif; ?>
@@ -593,6 +606,54 @@ try {
         </div>
       <?php endif; ?>
     </section>
+
+    <?php
+      $siteRooms = [];
+      try { $siteRooms = room_list_site_rooms($pdo, $user); } catch (Throwable $e) { error_log('site rooms: ' . $e->getMessage()); }
+    ?>
+    <?php if ($siteRooms): ?>
+    <section style="margin-top: 40px;">
+      <div class="sr-section-heading">
+        <h2>Salas do Site</h2>
+        <span style="color: var(--text-muted); font-size: .85rem;">🌐 Pública: entre direto · 🔒 Privada: só com convite</span>
+      </div>
+      <div class="sr-rooms-grid">
+        <?php foreach ($siteRooms as $sr):
+          $srOpen = $sr['status'] === 'open';
+          $srPublic = ($sr['visibility'] ?? 'private') === 'public';
+        ?>
+          <div class="sr-room-card">
+            <div>
+              <div class="sr-room-header">
+                <div class="sr-room-title"><?=e($sr['name'])?></div>
+                <span class="sr-badge <?=$srOpen ? 'sr-badge-open' : 'sr-badge-scheduled'?>">
+                  <?php if ($srOpen): ?><span class="sr-pulse-dot"></span><?php endif; ?>
+                  <?=$srOpen ? 'Aberta Agora' : 'Agendada'?>
+                </span>
+              </div>
+              <?php if (!empty($sr['description'])): ?>
+                <p style="font-size: 0.88rem; color: var(--text-muted); margin-top: 8px;"><?=e($sr['description'])?></p>
+              <?php endif; ?>
+              <div class="sr-room-meta">
+                <div><?=$srPublic ? '🌐 Pública' : '🔒 Privada'?></div>
+                <div>👤 <?=e($sr['owner_name'])?></div>
+                <div>📅 <?=!empty($sr['starts_at']) ? date('d/m/Y H:i', strtotime($sr['starts_at'])) : 'Sem data fixa'?></div>
+              </div>
+            </div>
+            <div class="sr-room-actions">
+              <?php if (!$srOpen): ?>
+                <span class="sr-btn sr-btn-secondary sr-btn-sm" style="flex: 1; opacity: .7; cursor: default;">⏳ Ainda não aberta</span>
+              <?php elseif ($srPublic || !empty($sr['my_token'])): ?>
+                <a href="room_enter.php?id=<?=(int)$sr['id']?>" class="sr-btn sr-btn-primary sr-btn-sm" style="flex: 1;">🚀 <?=$srPublic ? 'Entrar na Sala' : 'Entrar com meu convite'?></a>
+              <?php else: ?>
+                <span class="sr-btn sr-btn-secondary sr-btn-sm" style="flex: 1; opacity: .7; cursor: default;" title="Peça um convite ao organizador">🔒 Somente por convite</span>
+              <?php endif; ?>
+            </div>
+          </div>
+        <?php endforeach; ?>
+      </div>
+    </section>
+    <?php endif; ?>
 
   </main>
 

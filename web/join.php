@@ -1,5 +1,7 @@
 <?php
 require __DIR__ . '/lib/bootstrap.php';
+require_once __DIR__ . '/lib/room_access.php';
+room_ensure_schema($pdo);
 header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
 header("Pragma: no-cache");
 header("Expires: 0");
@@ -17,7 +19,7 @@ $roomId = 0;
 
 // 1. Se veio com token individual
 if ($token !== '') {
-    $st = $pdo->prepare("SELECT i.*, r.id as room_id, r.name room_name, r.status room_status, r.owner_user_id, r.join_token 
+    $st = $pdo->prepare("SELECT i.*, r.id as room_id, r.name room_name, r.status room_status, r.owner_user_id, r.join_token, r.visibility 
                          FROM room_invites i 
                          JOIN rooms r ON r.id=i.room_id 
                          WHERE i.token=? LIMIT 1");
@@ -33,7 +35,7 @@ if ($token !== '') {
 
 // 2. Se veio com room_token (link público da sala - Tarefa 01)
 if (!$invite && $roomToken !== '') {
-    $stRoom = $pdo->prepare("SELECT id, name, status, owner_user_id, join_token FROM rooms WHERE join_token=? LIMIT 1");
+    $stRoom = $pdo->prepare("SELECT id, name, status, owner_user_id, join_token, visibility FROM rooms WHERE join_token=? LIMIT 1");
     $stRoom->execute([$roomToken]);
     $room = $stRoom->fetch();
     if ($room) {
@@ -64,6 +66,8 @@ if (is_ip_banned_in_room($pdo, $roomId, $clientIp)) {
 
 $roomName = $invite ? $invite['room_name'] : $room['name'];
 $roomStatus = $invite ? $invite['room_status'] : $room['status'];
+// Sala pública e aberta: entra direto, sem sala de espera
+$roomIsPublic = (($invite ? ($invite['visibility'] ?? '') : ($room['visibility'] ?? '')) === 'public') && $roomStatus === 'open';
 
 // Se a sala estiver fechada ou cancelada
 if ($roomStatus !== 'open' && $roomStatus !== 'scheduled') {
@@ -101,20 +105,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $ins = $pdo->prepare("INSERT INTO room_invites 
                 (room_id, email, token, status, display_name, participant_key, request_ip, request_user_agent, requested_at, approved_at) 
-                VALUES (?, ?, ?, 'waiting', ?, ?, ?, ?, NOW(), NULL)");
-            $ins->execute([$roomId, $guestEmail, $guestToken, $displayName, $guestKey, $clientIp, substr($_SERVER['HTTP_USER_AGENT'] ?? '', 0, 255)]);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), " . ($roomIsPublic ? "NOW()" : "NULL") . ")");
+            $ins->execute([$roomId, $guestEmail, $guestToken, $roomIsPublic ? 'approved' : 'waiting', $displayName, $guestKey, $clientIp, substr($_SERVER['HTTP_USER_AGENT'] ?? '', 0, 255)]);
 
+            if ($roomIsPublic) {
+                header("Location: room.php?token=" . urlencode($guestToken));
+                exit;
+            }
             header("Location: join.php?token=" . urlencode($guestToken) . "&waiting=1");
             exit;
         }
 
         // Se veio por convite existente, coloca em espera caso ainda não esteja aprovado
         if ($invite) {
+            if (($invite['status'] ?? '') === 'rejected') {
+                header('Location: kicked.php?room_name=' . urlencode((string)$invite['room_name']));
+                exit;
+            }
             $pKey = !empty($invite['participant_key']) ? $invite['participant_key'] : bin2hex(random_bytes(32));
             $isHost = is_token_room_admin($pdo, $token);
 
             // Se for administrador da sala ou do sistema, aprova direto; senão, entra na sala de espera
-            $newStatus = $isHost ? 'approved' : 'waiting';
+            $newStatus = ($isHost || $roomIsPublic) ? 'approved' : 'waiting';
 
             $up = $pdo->prepare("UPDATE room_invites SET 
                 display_name = ?,
@@ -148,7 +160,7 @@ $isRejected = ($invite && $invite['status'] === 'rejected');
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title><?= $isWaiting ? 'Sala de Espera' : 'Entrar na Sala' ?>: <?= e($roomName) ?> - Maurinsoft</title>
+  <title><?= $isWaiting ? 'Sala de Espera' : 'Entrar na Sala' ?>: <?= e($roomName) ?> - <?= e(site_name()) ?></title>
   <link rel="stylesheet" href="assets/css/salareuniao.css?v=20260919_3">
   <style>
     body {
@@ -243,7 +255,7 @@ $isRejected = ($invite && $invite['status'] === 'rejected');
       overflow-wrap: anywhere; padding: 22px 16px; border-radius: 12px; }
     }
   </style>
-</head>
+<?= site_head_tags() ?></head>
 <body>
   <div class="sr-join-card">
     
@@ -320,7 +332,7 @@ $isRejected = ($invite && $invite['status'] === 'rejected');
 
     <!-- TELA 3: ENTRADA COM NOME E PRÉVIA (PEDIR PARA ENTRAR) -->
     <?php else: ?>
-      <div class="sr-brand-logo" style="margin: 0 auto 12px; width: 44px; height: 44px; font-size: 20px;">M</div>
+      <?= site_logo_html('margin: 0 auto 12px; width: 44px; height: 44px; font-size: 20px;') ?>
       <h1 style="font-size: 1.4rem; font-weight: 700; margin-bottom: 4px;"><?= e($roomName) ?></h1>
       <p style="color: var(--text-muted, #94a3b8); font-size: 0.88rem;">
         <?= $invite ? 'Convite para: ' . e($invite['email']) : 'Acesso de Participante Convidado' ?>

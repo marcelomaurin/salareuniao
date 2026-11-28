@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 declare(strict_types=1);
 
 require __DIR__ . '/../lib/bootstrap.php';
@@ -60,10 +60,11 @@ if ($action === 'sync') {
     $rState = get_room_runtime_state($roomId);
     
     // Fila ordenada por hand_requested_at ASC (Tarefa 05)
+    $ago20s = db_ago_expr($pdo, 20, 'SECOND');
     $queueQuery = $pdo->prepare("
         SELECT participant_key, display_name, hand_requested_at, video_granted, video_admin_allowed, audio_admin_allowed, screen_admin_allowed
         FROM room_presence 
-        WHERE room_id = ? AND hand_raised = 1 AND last_seen_at >= DATE_SUB(NOW(), INTERVAL 20 SECOND)
+        WHERE room_id = ? AND hand_raised = 1 AND last_seen_at >= $ago20s
         ORDER BY hand_requested_at ASC
     ");
     $queueQuery->execute([$roomId]);
@@ -246,17 +247,31 @@ if ($action === 'approve') {
         ")->execute([$roomId, $targetKey]);
 
         // 2. Atualiza estado em tempo de execução da sala (modo presentation)
-        $pdo->prepare("
-            INSERT INTO room_runtime_state (room_id, room_mode, active_presenter_key, presentation_media_type, presentation_started_at, state_version, updated_at)
-            VALUES (?, 'presentation', ?, ?, NOW(), 1, NOW())
-            ON DUPLICATE KEY UPDATE 
-                room_mode = 'presentation',
-                active_presenter_key = VALUES(active_presenter_key),
-                presentation_media_type = VALUES(presentation_media_type),
-                presentation_started_at = NOW(),
-                state_version = state_version + 1,
-                updated_at = NOW()
-        ")->execute([$roomId, $targetKey, $mediaType]);
+        if (db_is_pgsql($pdo)) {
+            $pdo->prepare("
+                INSERT INTO room_runtime_state (room_id, room_mode, active_presenter_key, presentation_media_type, presentation_started_at, state_version, updated_at)
+                VALUES (?, 'presentation', ?, ?, NOW(), 1, NOW())
+                ON CONFLICT (room_id) DO UPDATE SET
+                    room_mode = 'presentation',
+                    active_presenter_key = EXCLUDED.active_presenter_key,
+                    presentation_media_type = EXCLUDED.presentation_media_type,
+                    presentation_started_at = NOW(),
+                    state_version = room_runtime_state.state_version + 1,
+                    updated_at = NOW()
+            ")->execute([$roomId, $targetKey, $mediaType]);
+        } else {
+            $pdo->prepare("
+                INSERT INTO room_runtime_state (room_id, room_mode, active_presenter_key, presentation_media_type, presentation_started_at, state_version, updated_at)
+                VALUES (?, 'presentation', ?, ?, NOW(), 1, NOW())
+                ON DUPLICATE KEY UPDATE 
+                    room_mode = 'presentation',
+                    active_presenter_key = VALUES(active_presenter_key),
+                    presentation_media_type = VALUES(presentation_media_type),
+                    presentation_started_at = NOW(),
+                    state_version = state_version + 1,
+                    updated_at = NOW()
+            ")->execute([$roomId, $targetKey, $mediaType]);
+        }
 
         // 3. Auditoria
         $commandId = bin2hex(random_bytes(16));

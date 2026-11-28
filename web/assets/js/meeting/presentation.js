@@ -116,6 +116,15 @@
         tile.classList.add('audience-listener');
         tile.classList.remove('stage-speaker');
 
+        // Chamada de teste (testcall.js): o vídeo simulado fica sempre visível
+        if (tile.classList.contains('test-call-tile')) {
+          const tv = tile.querySelector('video');
+          if (tv) { tv.style.display = 'block'; try { tv.play().catch(() => {}); } catch(e) {} }
+          const tav = tile.querySelector('.peer-avatar');
+          if (tav) tav.style.display = 'none';
+          return;
+        }
+
         const v = tile.querySelector('video');
         if (v) v.style.display = 'none';
         

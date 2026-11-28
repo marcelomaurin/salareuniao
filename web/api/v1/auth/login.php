@@ -26,6 +26,8 @@ api_audit($pdo,$u,'auth.api_login','user',$u['id'],['client_name'=>$name]);
 
 api_json([
     'ok'=>true,
+    'api_version'=>(string)($config['api']['api_version']??'1.0.0'),
+    'update_url'=>(string)($config['desktop_update']['windows_url']??'/downloads/SalaReuniaoDesktop.exe'),
     'token'=>$token,
     'token_type'=>'Bearer',
     'expires_at'=>$expires,
