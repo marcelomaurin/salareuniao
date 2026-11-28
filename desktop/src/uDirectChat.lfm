@@ -36,7 +36,7 @@ object FormDirectChat: TFormDirectChat
       Left = 50
       Height = 18
       Top = 8
-      Width = 620
+      Width = 428
       Anchors = [akTop, akLeft, akRight]
       AutoSize = False
       Caption = 'Contato'
@@ -50,7 +50,7 @@ object FormDirectChat: TFormDirectChat
       Left = 50
       Height = 15
       Top = 28
-      Width = 490
+      Width = 428
       Anchors = [akTop, akLeft, akRight]
       AutoSize = False
       Caption = 'email@dominio'
@@ -58,6 +58,32 @@ object FormDirectChat: TFormDirectChat
       Font.Height = -11
       ParentColor = False
       ParentFont = False
+    end
+    object BtnAudioCall: TButton
+      Left = 486
+      Height = 26
+      Hint = 'Ligação telefônica'
+      Top = 13
+      Width = 30
+      Anchors = [akTop, akRight]
+      Caption = '📞'
+      OnClick = BtnAudioCallClick
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 1
+    end
+    object BtnVideoCall: TButton
+      Left = 520
+      Height = 26
+      Hint = 'Videochamada'
+      Top = 13
+      Width = 30
+      Anchors = [akTop, akRight]
+      Caption = '📹'
+      OnClick = BtnVideoCallClick
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 2
     end
     object BtnClear: TButton
       Left = 556
@@ -70,15 +96,18 @@ object FormDirectChat: TFormDirectChat
       TabOrder = 0
     end
   end
-  object MemoChat: TMemo
+  object LstChat: TListBox
     Left = 8
     Height = 340
     Top = 60
     Width = 664
     Align = alClient
     BorderSpacing.Around = 8
-    ReadOnly = True
-    ScrollBars = ssVertical
+    OnDrawItem = LstChatDrawItem
+    OnMeasureItem = LstChatMeasureItem
+    OnMouseDown = LstChatMouseDown
+    OnMouseMove = LstChatMouseMove
+    Style = lbOwnerDrawVariable
     TabOrder = 1
   end
   object PanelAttachments: TPanel
@@ -97,7 +126,7 @@ object FormDirectChat: TFormDirectChat
       Height = 15
       Top = 2
       Width = 664
-      Caption = 'Arquivos recebidos/enviados (duplo clique para baixar):'
+      Caption = 'Documentos enviados (duplo clique para baixar):'
       Font.Style = [fsBold]
       ParentColor = False
       ParentFont = False
@@ -110,6 +139,40 @@ object FormDirectChat: TFormDirectChat
       Anchors = [akTop, akLeft, akRight, akBottom]
       ItemHeight = 17
       OnDblClick = LstAttachmentsDblClick
+      TabOrder = 0
+    end
+  end
+  object PanelPendingAttach: TPanel
+    Left = 0
+    Height = 30
+    Top = 468
+    Width = 680
+    Align = alBottom
+    BevelOuter = bvNone
+    ClientHeight = 30
+    ClientWidth = 680
+    TabOrder = 4
+    Visible = False
+    object LblPendingAttach: TLabel
+      Left = 8
+      Height = 17
+      Top = 6
+      Width = 540
+      Anchors = [akTop, akLeft, akRight]
+      AutoSize = False
+      Caption = 'Anexo:'
+      Font.Style = [fsBold]
+      ParentColor = False
+      ParentFont = False
+    end
+    object BtnCancelAttach: TButton
+      Left = 560
+      Height = 24
+      Top = 3
+      Width = 112
+      Anchors = [akTop, akRight]
+      Caption = 'Cancelar anexo'
+      OnClick = BtnCancelAttachClick
       TabOrder = 0
     end
   end
@@ -170,6 +233,11 @@ object FormDirectChat: TFormDirectChat
   object SaveDialog1: TSaveDialog
     Title = 'Salvar arquivo recebido'
     Left = 264
+    Top = 80
+  end
+  object SelectDirectoryDialog1: TSelectDirectoryDialog
+    Title = 'Escolha a pasta para salvar o arquivo'
+    Left = 216
     Top = 80
   end
 end

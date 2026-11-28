@@ -16,6 +16,7 @@ type
     Name: string;
     Email: string;
     Role: string;
+    MustChangePassword: Boolean;
   end;
 
   TRoomItem = record
@@ -53,6 +54,7 @@ type
     Role: string;
     Cargo: string;
     Sessao: string;
+    Ramal: string;
     IsAI: Boolean;
     UnreadCount: Integer;
   end;
@@ -61,10 +63,34 @@ type
   TSiteItem = record
     Id: Integer;
     Name: string;
+    Slug: string;
     Url: string;
     Participants: TUserContactArray;
   end;
   TSiteArray = array of TSiteItem;
+
+  TTaskItem = record
+    Id: Integer;
+    PortalId: Integer;
+    PortalName: string;
+    PortalSlug: string;
+    Title: string;
+    Status: string;
+    Priority: string;
+    DueDate: string;
+    AssigneeName: string;
+  end;
+  TTaskArray = array of TTaskItem;
+
+  TSipConfig = record
+    Enabled: Boolean;
+    ServerUri: string;
+    Realm: string;
+    SipPort: Integer;
+    RtpPort: Integer;
+    Ramal: string;
+    UserName: string;
+  end;
 
   TDirectMessage = record
     Id: Integer;
@@ -90,12 +116,15 @@ type
     FRooms: TRoomArray;
     FUsers: TUserContactArray;
     FSites: TSiteArray;
+    FTasks: TTaskArray;
+    FSipConfig: TSipConfig;
     function NormalizeBaseUrl(const AUrl: string): string;
     function CreateHttpClient: TFPHTTPClient;
     function ParseJsonSafe(const ABody: string): TJSONData;
   public
     constructor Create;
     function Login(const ABaseUrl, AEmail, APassword: string; out AError: string): Boolean;
+    function ChangePassword(const ANewPassword: string; out AError: string): Boolean;
     function Logout: Boolean;
     function FetchRooms(const AScope: string; out AError: string): Boolean;
     function CreateRoom(const AName, ADescription, AStartsAt: string; out AError: string): Boolean;
@@ -107,6 +136,8 @@ type
     function SendChatMessage(const AJoinToken, AMessage: string; out AError: string): Boolean;
     function FetchUsers(out AError: string): Boolean;
     function FetchSites(out AError: string): Boolean;
+    function FetchTasks(out AError: string): Boolean;
+    function FetchSipConfig(out AError: string): Boolean;
     function FetchDirectMessages(APeerId, AAfterId: Integer; out AMessages: TDirectMessageArray; out AError: string): Boolean;
     function SendDirectMessage(APeerId: Integer; const AMessage: string; out AError: string): Boolean;
     function SendDirectFile(APeerId: Integer; const AFilePath: string; out AError: string): Boolean;
@@ -124,6 +155,8 @@ type
     property Rooms: TRoomArray read FRooms;
     property Users: TUserContactArray read FUsers;
     property Sites: TSiteArray read FSites;
+    property Tasks: TTaskArray read FTasks;
+    property SipConfig: TSipConfig read FSipConfig;
   end;
 
 var
@@ -279,6 +312,68 @@ begin
     FCurrentUser.Name := UserObj.Get('name', '');
     FCurrentUser.Email := UserObj.Get('email', '');
     FCurrentUser.Role := UserObj.Get('role', 'user');
+    FCurrentUser.MustChangePassword := UserObj.Get('must_change_password', False);
+    Result := True;
+  finally
+    JsonData.Free;
+    ReqStream.Free;
+    ReqObj.Free;
+    Http.Free;
+  end;
+end;
+
+function TApiClient.ChangePassword(const ANewPassword: string; out AError: string): Boolean;
+var
+  Http: TFPHTTPClient;
+  ReqObj, RespObj: TJSONObject;
+  JsonData: TJSONData;
+  ReqStream: TStringStream;
+  RespBody: string;
+begin
+  Result := False;
+  AError := '';
+  if not IsAuthenticated then
+  begin
+    AError := 'Usuário não autenticado.';
+    Exit;
+  end;
+  if Length(ANewPassword) < 8 then
+  begin
+    AError := 'A nova senha deve ter no mínimo 8 caracteres.';
+    Exit;
+  end;
+
+  Http := CreateHttpClient;
+  ReqObj := TJSONObject.Create;
+  ReqStream := nil;
+  JsonData := nil;
+  try
+    ReqObj.Add('new_password', ANewPassword);
+    ReqStream := TStringStream.Create(ReqObj.AsJSON, TEncoding.UTF8);
+    Http.AddHeader('Content-Type', 'application/json; charset=utf-8');
+    Http.RequestBody := ReqStream;
+    try
+      RespBody := Http.Post(FBaseUrl + '/api/v1/auth/change_password.php');
+    except
+      on E: Exception do
+      begin
+        AError := 'Erro ao alterar senha: ' + E.Message;
+        Exit;
+      end;
+    end;
+    JsonData := ParseJsonSafe(RespBody);
+    if not (JsonData is TJSONObject) then
+    begin
+      AError := 'Resposta inválida ao alterar senha.';
+      Exit;
+    end;
+    RespObj := TJSONObject(JsonData);
+    if not RespObj.Get('ok', False) then
+    begin
+      AError := RespObj.Get('error', 'change_password_failed');
+      Exit;
+    end;
+    FCurrentUser.MustChangePassword := False;
     Result := True;
   finally
     JsonData.Free;
@@ -447,6 +542,7 @@ begin
         SObj := Arr.Objects[I];
         FSites[I].Id := SObj.Get('id', 0);
         FSites[I].Name := SObj.Get('name', '');
+        FSites[I].Slug := SObj.Get('slug', '');
         FSites[I].Url := SObj.Get('url', '');
         PArr := SObj.Find('participants', jtArray) as TJSONArray;
         if PArr <> nil then
@@ -461,6 +557,7 @@ begin
             FSites[I].Participants[J].Role := PObj.Get('role', 'user');
             FSites[I].Participants[J].Cargo := PObj.Get('cargo', '');
             FSites[I].Participants[J].Sessao := PObj.Get('sessao', '');
+            FSites[I].Participants[J].Ramal := PObj.Get('ramal', '');
             FSites[I].Participants[J].IsAI := PObj.Get('is_ai', False);
             FSites[I].Participants[J].UnreadCount := PObj.Get('unread_count', 0);
           end;
@@ -468,6 +565,137 @@ begin
         else
           SetLength(FSites[I].Participants, 0);
       end;
+    end;
+    Result := True;
+  finally
+    JsonData.Free;
+    Http.Free;
+  end;
+end;
+
+function TApiClient.FetchTasks(out AError: string): Boolean;
+var
+  Http: TFPHTTPClient;
+  RespBody: string;
+  JsonData: TJSONData;
+  RespObj, TObj: TJSONObject;
+  Arr: TJSONArray;
+  I: Integer;
+begin
+  Result := False;
+  AError := '';
+  SetLength(FTasks, 0);
+  if not IsAuthenticated then
+  begin
+    AError := 'Usuário não autenticado.';
+    Exit;
+  end;
+
+  Http := CreateHttpClient;
+  JsonData := nil;
+  try
+    try
+      RespBody := Http.Get(FBaseUrl + '/api/v1/tasks.php');
+    except
+      on E: Exception do
+      begin
+        AError := 'Erro ao buscar tarefas: ' + E.Message;
+        Exit;
+      end;
+    end;
+
+    JsonData := ParseJsonSafe(RespBody);
+    if not (JsonData is TJSONObject) then
+    begin
+      AError := 'Resposta inválida ao listar tarefas.';
+      Exit;
+    end;
+
+    RespObj := TJSONObject(JsonData);
+    if not RespObj.Get('ok', False) then
+    begin
+      AError := RespObj.Get('error', 'fetch_tasks_failed');
+      Exit;
+    end;
+
+    Arr := RespObj.Find('tasks', jtArray) as TJSONArray;
+    if Arr <> nil then
+    begin
+      SetLength(FTasks, Arr.Count);
+      for I := 0 to Arr.Count - 1 do
+      begin
+        TObj := Arr.Objects[I];
+        FTasks[I].Id := TObj.Get('id', 0);
+        FTasks[I].PortalId := TObj.Get('portal_id', 0);
+        FTasks[I].PortalName := TObj.Get('portal_name', '');
+        FTasks[I].PortalSlug := TObj.Get('portal_slug', '');
+        FTasks[I].Title := TObj.Get('title', '');
+        FTasks[I].Status := TObj.Get('status', 'pendente');
+        FTasks[I].Priority := TObj.Get('priority', 'media');
+        FTasks[I].DueDate := TObj.Get('due_date', '');
+        FTasks[I].AssigneeName := TObj.Get('assignee_name', '');
+      end;
+    end;
+    Result := True;
+  finally
+    JsonData.Free;
+    Http.Free;
+  end;
+end;
+
+function TApiClient.FetchSipConfig(out AError: string): Boolean;
+var
+  Http: TFPHTTPClient;
+  RespBody: string;
+  JsonData: TJSONData;
+  RespObj, SObj: TJSONObject;
+begin
+  Result := False;
+  AError := '';
+  FillChar(FSipConfig, SizeOf(FSipConfig), 0);
+  if not IsAuthenticated then
+  begin
+    AError := 'Usuário não autenticado.';
+    Exit;
+  end;
+
+  Http := CreateHttpClient;
+  JsonData := nil;
+  try
+    try
+      RespBody := Http.Get(FBaseUrl + '/api/v1/sip.php');
+    except
+      on E: Exception do
+      begin
+        AError := 'Erro ao buscar configuração SIP: ' + E.Message;
+        Exit;
+      end;
+    end;
+
+    JsonData := ParseJsonSafe(RespBody);
+    if not (JsonData is TJSONObject) then
+    begin
+      AError := 'Resposta inválida ao buscar SIP.';
+      Exit;
+    end;
+
+    RespObj := TJSONObject(JsonData);
+    if not RespObj.Get('ok', False) then
+    begin
+      AError := RespObj.Get('error', 'fetch_sip_failed');
+      Exit;
+    end;
+
+    SObj := RespObj.Find('sip', jtObject) as TJSONObject;
+    if SObj <> nil then
+    begin
+      FSipConfig.Enabled := SObj.Get('enabled', False);
+      FSipConfig.ServerUri := SObj.Get('server_uri', '');
+      FSipConfig.Realm := SObj.Get('realm', 'salareuniao');
+      FSipConfig.SipPort := SObj.Get('sip_port', 5060);
+      FSipConfig.RtpPort := SObj.Get('rtp_port', 42000);
+      FSipConfig.Ramal := SObj.Get('ramal', '');
+      FSipConfig.UserName := SObj.Get('username', '');
     end;
     Result := True;
   finally
@@ -596,89 +824,6 @@ begin
   end;
 end;
 
-function TApiClient.FetchSites(out AError: string): Boolean;
-var
-  Http: TFPHTTPClient;
-  RespBody: string;
-  JsonData: TJSONData;
-  RespObj, SObj, PObj: TJSONObject;
-  Arr, PArr: TJSONArray;
-  I, J: Integer;
-begin
-  Result := False;
-  AError := '';
-  SetLength(FSites, 0);
-  if not IsAuthenticated then
-  begin
-    AError := 'Usuário não autenticado.';
-    Exit;
-  end;
-
-  Http := CreateHttpClient;
-  JsonData := nil;
-  try
-    try
-      RespBody := Http.Get(FBaseUrl + '/api/v1/sites.php');
-    except
-      on E: Exception do
-      begin
-        AError := 'Erro ao buscar sites: ' + E.Message;
-        Exit;
-      end;
-    end;
-
-    JsonData := ParseJsonSafe(RespBody);
-    if not (JsonData is TJSONObject) then
-    begin
-      AError := 'Resposta inválida ao listar sites.';
-      Exit;
-    end;
-
-    RespObj := TJSONObject(JsonData);
-    if not RespObj.Get('ok', False) then
-    begin
-      AError := RespObj.Get('error', 'fetch_sites_failed');
-      Exit;
-    end;
-
-    Arr := RespObj.Find('sites', jtArray) as TJSONArray;
-    if Arr <> nil then
-    begin
-      SetLength(FSites, Arr.Count);
-      for I := 0 to Arr.Count - 1 do
-      begin
-        SObj := Arr.Objects[I];
-        FSites[I].Id := SObj.Get('id', 0);
-        FSites[I].Name := SObj.Get('name', '');
-        FSites[I].Url := SObj.Get('url', '');
-        PArr := SObj.Find('participants', jtArray) as TJSONArray;
-        if PArr <> nil then
-        begin
-          SetLength(FSites[I].Participants, PArr.Count);
-          for J := 0 to PArr.Count - 1 do
-          begin
-            PObj := PArr.Objects[J];
-            FSites[I].Participants[J].Id := PObj.Get('id', 0);
-            FSites[I].Participants[J].Name := PObj.Get('name', '');
-            FSites[I].Participants[J].Email := PObj.Get('email', '');
-            FSites[I].Participants[J].Role := PObj.Get('role', 'user');
-            FSites[I].Participants[J].Cargo := PObj.Get('cargo', '');
-            FSites[I].Participants[J].Sessao := PObj.Get('sessao', '');
-            FSites[I].Participants[J].IsAI := PObj.Get('is_ai', False);
-            FSites[I].Participants[J].UnreadCount := PObj.Get('unread_count', 0);
-          end;
-        end
-        else
-          SetLength(FSites[I].Participants, 0);
-      end;
-    end;
-    Result := True;
-  finally
-    JsonData.Free;
-    Http.Free;
-  end;
-end;
-
 function TApiClient.GetRoomDetails(ARoomId: Integer; out ARoom: TRoomItem;
   out AParticipants: TRoomParticipantArray; out AHostToken, AError: string): Boolean;
 var
@@ -756,89 +901,6 @@ begin
       end;
     end;
 
-    Result := True;
-  finally
-    JsonData.Free;
-    Http.Free;
-  end;
-end;
-
-function TApiClient.FetchSites(out AError: string): Boolean;
-var
-  Http: TFPHTTPClient;
-  RespBody: string;
-  JsonData: TJSONData;
-  RespObj, SObj, PObj: TJSONObject;
-  Arr, PArr: TJSONArray;
-  I, J: Integer;
-begin
-  Result := False;
-  AError := '';
-  SetLength(FSites, 0);
-  if not IsAuthenticated then
-  begin
-    AError := 'Usuário não autenticado.';
-    Exit;
-  end;
-
-  Http := CreateHttpClient;
-  JsonData := nil;
-  try
-    try
-      RespBody := Http.Get(FBaseUrl + '/api/v1/sites.php');
-    except
-      on E: Exception do
-      begin
-        AError := 'Erro ao buscar sites: ' + E.Message;
-        Exit;
-      end;
-    end;
-
-    JsonData := ParseJsonSafe(RespBody);
-    if not (JsonData is TJSONObject) then
-    begin
-      AError := 'Resposta inválida ao listar sites.';
-      Exit;
-    end;
-
-    RespObj := TJSONObject(JsonData);
-    if not RespObj.Get('ok', False) then
-    begin
-      AError := RespObj.Get('error', 'fetch_sites_failed');
-      Exit;
-    end;
-
-    Arr := RespObj.Find('sites', jtArray) as TJSONArray;
-    if Arr <> nil then
-    begin
-      SetLength(FSites, Arr.Count);
-      for I := 0 to Arr.Count - 1 do
-      begin
-        SObj := Arr.Objects[I];
-        FSites[I].Id := SObj.Get('id', 0);
-        FSites[I].Name := SObj.Get('name', '');
-        FSites[I].Url := SObj.Get('url', '');
-        PArr := SObj.Find('participants', jtArray) as TJSONArray;
-        if PArr <> nil then
-        begin
-          SetLength(FSites[I].Participants, PArr.Count);
-          for J := 0 to PArr.Count - 1 do
-          begin
-            PObj := PArr.Objects[J];
-            FSites[I].Participants[J].Id := PObj.Get('id', 0);
-            FSites[I].Participants[J].Name := PObj.Get('name', '');
-            FSites[I].Participants[J].Email := PObj.Get('email', '');
-            FSites[I].Participants[J].Role := PObj.Get('role', 'user');
-            FSites[I].Participants[J].Cargo := PObj.Get('cargo', '');
-            FSites[I].Participants[J].Sessao := PObj.Get('sessao', '');
-            FSites[I].Participants[J].IsAI := PObj.Get('is_ai', False);
-            FSites[I].Participants[J].UnreadCount := PObj.Get('unread_count', 0);
-          end;
-        end
-        else
-          SetLength(FSites[I].Participants, 0);
-      end;
-    end;
     Result := True;
   finally
     JsonData.Free;
@@ -953,89 +1015,6 @@ begin
         AMessages[I].DisplayName := MObj.Get('display_name', '');
         AMessages[I].MessageText := MObj.Get('message', '');
         AMessages[I].CreatedAt := MObj.Get('created_at', '');
-      end;
-    end;
-    Result := True;
-  finally
-    JsonData.Free;
-    Http.Free;
-  end;
-end;
-
-function TApiClient.FetchSites(out AError: string): Boolean;
-var
-  Http: TFPHTTPClient;
-  RespBody: string;
-  JsonData: TJSONData;
-  RespObj, SObj, PObj: TJSONObject;
-  Arr, PArr: TJSONArray;
-  I, J: Integer;
-begin
-  Result := False;
-  AError := '';
-  SetLength(FSites, 0);
-  if not IsAuthenticated then
-  begin
-    AError := 'Usuário não autenticado.';
-    Exit;
-  end;
-
-  Http := CreateHttpClient;
-  JsonData := nil;
-  try
-    try
-      RespBody := Http.Get(FBaseUrl + '/api/v1/sites.php');
-    except
-      on E: Exception do
-      begin
-        AError := 'Erro ao buscar sites: ' + E.Message;
-        Exit;
-      end;
-    end;
-
-    JsonData := ParseJsonSafe(RespBody);
-    if not (JsonData is TJSONObject) then
-    begin
-      AError := 'Resposta inválida ao listar sites.';
-      Exit;
-    end;
-
-    RespObj := TJSONObject(JsonData);
-    if not RespObj.Get('ok', False) then
-    begin
-      AError := RespObj.Get('error', 'fetch_sites_failed');
-      Exit;
-    end;
-
-    Arr := RespObj.Find('sites', jtArray) as TJSONArray;
-    if Arr <> nil then
-    begin
-      SetLength(FSites, Arr.Count);
-      for I := 0 to Arr.Count - 1 do
-      begin
-        SObj := Arr.Objects[I];
-        FSites[I].Id := SObj.Get('id', 0);
-        FSites[I].Name := SObj.Get('name', '');
-        FSites[I].Url := SObj.Get('url', '');
-        PArr := SObj.Find('participants', jtArray) as TJSONArray;
-        if PArr <> nil then
-        begin
-          SetLength(FSites[I].Participants, PArr.Count);
-          for J := 0 to PArr.Count - 1 do
-          begin
-            PObj := PArr.Objects[J];
-            FSites[I].Participants[J].Id := PObj.Get('id', 0);
-            FSites[I].Participants[J].Name := PObj.Get('name', '');
-            FSites[I].Participants[J].Email := PObj.Get('email', '');
-            FSites[I].Participants[J].Role := PObj.Get('role', 'user');
-            FSites[I].Participants[J].Cargo := PObj.Get('cargo', '');
-            FSites[I].Participants[J].Sessao := PObj.Get('sessao', '');
-            FSites[I].Participants[J].IsAI := PObj.Get('is_ai', False);
-            FSites[I].Participants[J].UnreadCount := PObj.Get('unread_count', 0);
-          end;
-        end
-        else
-          SetLength(FSites[I].Participants, 0);
       end;
     end;
     Result := True;
@@ -1169,89 +1148,6 @@ begin
   end;
 end;
 
-function TApiClient.FetchSites(out AError: string): Boolean;
-var
-  Http: TFPHTTPClient;
-  RespBody: string;
-  JsonData: TJSONData;
-  RespObj, SObj, PObj: TJSONObject;
-  Arr, PArr: TJSONArray;
-  I, J: Integer;
-begin
-  Result := False;
-  AError := '';
-  SetLength(FSites, 0);
-  if not IsAuthenticated then
-  begin
-    AError := 'Usuário não autenticado.';
-    Exit;
-  end;
-
-  Http := CreateHttpClient;
-  JsonData := nil;
-  try
-    try
-      RespBody := Http.Get(FBaseUrl + '/api/v1/sites.php');
-    except
-      on E: Exception do
-      begin
-        AError := 'Erro ao buscar sites: ' + E.Message;
-        Exit;
-      end;
-    end;
-
-    JsonData := ParseJsonSafe(RespBody);
-    if not (JsonData is TJSONObject) then
-    begin
-      AError := 'Resposta inválida ao listar sites.';
-      Exit;
-    end;
-
-    RespObj := TJSONObject(JsonData);
-    if not RespObj.Get('ok', False) then
-    begin
-      AError := RespObj.Get('error', 'fetch_sites_failed');
-      Exit;
-    end;
-
-    Arr := RespObj.Find('sites', jtArray) as TJSONArray;
-    if Arr <> nil then
-    begin
-      SetLength(FSites, Arr.Count);
-      for I := 0 to Arr.Count - 1 do
-      begin
-        SObj := Arr.Objects[I];
-        FSites[I].Id := SObj.Get('id', 0);
-        FSites[I].Name := SObj.Get('name', '');
-        FSites[I].Url := SObj.Get('url', '');
-        PArr := SObj.Find('participants', jtArray) as TJSONArray;
-        if PArr <> nil then
-        begin
-          SetLength(FSites[I].Participants, PArr.Count);
-          for J := 0 to PArr.Count - 1 do
-          begin
-            PObj := PArr.Objects[J];
-            FSites[I].Participants[J].Id := PObj.Get('id', 0);
-            FSites[I].Participants[J].Name := PObj.Get('name', '');
-            FSites[I].Participants[J].Email := PObj.Get('email', '');
-            FSites[I].Participants[J].Role := PObj.Get('role', 'user');
-            FSites[I].Participants[J].Cargo := PObj.Get('cargo', '');
-            FSites[I].Participants[J].Sessao := PObj.Get('sessao', '');
-            FSites[I].Participants[J].IsAI := PObj.Get('is_ai', False);
-            FSites[I].Participants[J].UnreadCount := PObj.Get('unread_count', 0);
-          end;
-        end
-        else
-          SetLength(FSites[I].Participants, 0);
-      end;
-    end;
-    Result := True;
-  finally
-    JsonData.Free;
-    Http.Free;
-  end;
-end;
-
 function TApiClient.FetchDirectMessages(APeerId, AAfterId: Integer;
   out AMessages: TDirectMessageArray; out AError: string): Boolean;
 var
@@ -1308,89 +1204,6 @@ begin
         AMessages[I].AttachmentName := MObj.Get('attachment_name', '');
         AMessages[I].AttachmentSize := MObj.Get('attachment_size', Int64(0));
         AMessages[I].CreatedAt := MObj.Get('created_at', '');
-      end;
-    end;
-    Result := True;
-  finally
-    JsonData.Free;
-    Http.Free;
-  end;
-end;
-
-function TApiClient.FetchSites(out AError: string): Boolean;
-var
-  Http: TFPHTTPClient;
-  RespBody: string;
-  JsonData: TJSONData;
-  RespObj, SObj, PObj: TJSONObject;
-  Arr, PArr: TJSONArray;
-  I, J: Integer;
-begin
-  Result := False;
-  AError := '';
-  SetLength(FSites, 0);
-  if not IsAuthenticated then
-  begin
-    AError := 'Usuário não autenticado.';
-    Exit;
-  end;
-
-  Http := CreateHttpClient;
-  JsonData := nil;
-  try
-    try
-      RespBody := Http.Get(FBaseUrl + '/api/v1/sites.php');
-    except
-      on E: Exception do
-      begin
-        AError := 'Erro ao buscar sites: ' + E.Message;
-        Exit;
-      end;
-    end;
-
-    JsonData := ParseJsonSafe(RespBody);
-    if not (JsonData is TJSONObject) then
-    begin
-      AError := 'Resposta inválida ao listar sites.';
-      Exit;
-    end;
-
-    RespObj := TJSONObject(JsonData);
-    if not RespObj.Get('ok', False) then
-    begin
-      AError := RespObj.Get('error', 'fetch_sites_failed');
-      Exit;
-    end;
-
-    Arr := RespObj.Find('sites', jtArray) as TJSONArray;
-    if Arr <> nil then
-    begin
-      SetLength(FSites, Arr.Count);
-      for I := 0 to Arr.Count - 1 do
-      begin
-        SObj := Arr.Objects[I];
-        FSites[I].Id := SObj.Get('id', 0);
-        FSites[I].Name := SObj.Get('name', '');
-        FSites[I].Url := SObj.Get('url', '');
-        PArr := SObj.Find('participants', jtArray) as TJSONArray;
-        if PArr <> nil then
-        begin
-          SetLength(FSites[I].Participants, PArr.Count);
-          for J := 0 to PArr.Count - 1 do
-          begin
-            PObj := PArr.Objects[J];
-            FSites[I].Participants[J].Id := PObj.Get('id', 0);
-            FSites[I].Participants[J].Name := PObj.Get('name', '');
-            FSites[I].Participants[J].Email := PObj.Get('email', '');
-            FSites[I].Participants[J].Role := PObj.Get('role', 'user');
-            FSites[I].Participants[J].Cargo := PObj.Get('cargo', '');
-            FSites[I].Participants[J].Sessao := PObj.Get('sessao', '');
-            FSites[I].Participants[J].IsAI := PObj.Get('is_ai', False);
-            FSites[I].Participants[J].UnreadCount := PObj.Get('unread_count', 0);
-          end;
-        end
-        else
-          SetLength(FSites[I].Participants, 0);
       end;
     end;
     Result := True;

@@ -32,7 +32,11 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
         $pdo->beginTransaction();
         try{
             $newHash=password_hash($password,PASSWORD_DEFAULT);
-            $pdo->prepare('UPDATE users SET password_hash=? WHERE id=?')->execute([$newHash,$record['user_id']]);
+            try{
+                $pdo->prepare('UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?')->execute([$newHash,$record['user_id']]);
+            }catch(Throwable $e2){
+                $pdo->prepare('UPDATE users SET password_hash=? WHERE id=?')->execute([$newHash,$record['user_id']]);
+            }
             $pdo->prepare('UPDATE password_reset_tokens SET used_at=NOW() WHERE user_id=? AND used_at IS NULL')->execute([$record['user_id']]);
             $pdo->commit();
             audit_log('auth.password_reset','user',$record['user_id']);

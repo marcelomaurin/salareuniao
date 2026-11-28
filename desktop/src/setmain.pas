@@ -27,6 +27,10 @@ type
     FRememberLogin: Boolean;
     FAIToken: string;
     FAIProviderIndex: Integer;
+    FMicDevice: string;
+    FCamDevice: string;
+    FStartMicOn: Boolean;
+    FStartCamOn: Boolean;
     procedure Default;
     procedure CarregaContexto;
   public
@@ -43,6 +47,10 @@ type
     property RememberLogin: Boolean read FRememberLogin write FRememberLogin;
     property AIToken: string read FAIToken write FAIToken;
     property AIProviderIndex: Integer read FAIProviderIndex write FAIProviderIndex;
+    property MicDevice: string read FMicDevice write FMicDevice;
+    property CamDevice: string read FCamDevice write FCamDevice;
+    property StartMicOn: Boolean read FStartMicOn write FStartMicOn;
+    property StartCamOn: Boolean read FStartCamOn write FStartCamOn;
   end;
 
 var
@@ -90,6 +98,10 @@ begin
   FRememberLogin := True;
   FAIToken := '';
   FAIProviderIndex := 0;
+  FMicDevice := 'Padrão do Sistema';
+  FCamDevice := 'Padrão do Sistema';
+  FStartMicOn := True;
+  FStartCamOn := True;
 end;
 
 procedure TSetMain.CarregaContexto;
@@ -124,7 +136,19 @@ begin
     else if Key = 'AITOKEN' then
       FAIToken := Trim(Val)
     else if Key = 'AIPROVIDER' then
-      FAIProviderIndex := StrToIntDef(Val, 0);
+      FAIProviderIndex := StrToIntDef(Val, 0)
+    else if Key = 'MICDEVICE' then
+    begin
+      if Trim(Val) <> '' then FMicDevice := Trim(Val);
+    end
+    else if Key = 'CAMDEVICE' then
+    begin
+      if Trim(Val) <> '' then FCamDevice := Trim(Val);
+    end
+    else if Key = 'STARTMICON' then
+      FStartMicOn := (Val = '1') or (LowerCase(Trim(Val)) = 'true')
+    else if Key = 'STARTCAMON' then
+      FStartCamOn := (Val = '1') or (LowerCase(Trim(Val)) = 'true');
   end;
 end;
 
@@ -148,6 +172,10 @@ begin
   end;
   FArquivo.Add('AITOKEN:' + Trim(FAIToken));
   FArquivo.Add('AIPROVIDER:' + IntToStr(FAIProviderIndex));
+  FArquivo.Add('MICDEVICE:' + Trim(FMicDevice));
+  FArquivo.Add('CAMDEVICE:' + Trim(FCamDevice));
+  FArquivo.Add('STARTMICON:' + BoolToStr(FStartMicOn, '1', '0'));
+  FArquivo.Add('STARTCAMON:' + BoolToStr(FStartCamOn, '1', '0'));
   FArquivo.SaveToFile(FPath + filename);
 end;
 

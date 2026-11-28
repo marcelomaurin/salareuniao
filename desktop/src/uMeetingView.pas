@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils, StrUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
-  LCLType, Types, uIcqTheme, uApiClient;
+  LCLType, Types, uIcqTheme, uApiClient, setmain;
 
 type
   { TFormMeetingView }
@@ -66,7 +66,8 @@ type
     procedure RefreshChat;
     procedure UpdateActionButtons;
   public
-    procedure LoadRoom(ARoomId: Integer);
+    procedure LoadRoom(ARoomId: Integer); overload;
+    procedure LoadRoom(ARoomId: Integer; AForceCamOn, AForceMicOn: Boolean); overload;
   end;
 
 var
@@ -85,10 +86,19 @@ begin
   FRoomId := 0;
   FHostToken := '';
   FElapsedSec := 0;
-  FMicOn := True;
-  FCamOn := True;
+  if FSetMain <> nil then
+  begin
+    FMicOn := FSetMain.StartMicOn;
+    FCamOn := FSetMain.StartCamOn;
+  end
+  else
+  begin
+    FMicOn := True;
+    FCamOn := True;
+  end;
   FHandUp := False;
   FLastMsgId := 0;
+  UpdateActionButtons;
 
   Color := ICQ_SILVER_BG;
   PanelTop.Color := ICQ_HEADER_BLUE;
@@ -101,6 +111,14 @@ end;
 procedure TFormMeetingView.LoadRoom(ARoomId: Integer);
 begin
   FRoomId := ARoomId;
+end;
+
+procedure TFormMeetingView.LoadRoom(ARoomId: Integer; AForceCamOn, AForceMicOn: Boolean);
+begin
+  FRoomId := ARoomId;
+  FCamOn := AForceCamOn;
+  FMicOn := AForceMicOn;
+  UpdateActionButtons;
 end;
 
 procedure TFormMeetingView.FormShow(Sender: TObject);

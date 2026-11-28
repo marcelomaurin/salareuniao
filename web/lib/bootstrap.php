@@ -382,8 +382,13 @@ function current_user(): ?array {
     // 1. Tenta sessão nativa do Sala Reunião
     if (!empty($_SESSION['user_id'])) {
         try {
-            $st = $pdo->prepare('SELECT id,name,email,role,active FROM users WHERE id=? LIMIT 1');
-            $st->execute([$_SESSION['user_id']]);
+            try {
+                $st = $pdo->prepare('SELECT id,name,email,role,active,must_change_password FROM users WHERE id=? LIMIT 1');
+                $st->execute([$_SESSION['user_id']]);
+            } catch (Throwable $e2) {
+                $st = $pdo->prepare('SELECT id,name,email,role,active FROM users WHERE id=? LIMIT 1');
+                $st->execute([$_SESSION['user_id']]);
+            }
             $u = $st->fetch();
             if ($u && $u['active']) return $u;
         } catch (Throwable $e) {}
@@ -423,6 +428,11 @@ function require_login(): array {
     if (!$u) {
         $ret = urlencode($_SERVER['REQUEST_URI'] ?? 'index.php');
         header("Location: index.php?redirect={$ret}");
+        exit;
+    }
+    $script = basename($_SERVER['SCRIPT_NAME'] ?? '');
+    if (!empty($u['must_change_password']) && !in_array($script, ['change_password.php', 'logout.php'], true)) {
+        header('Location: change_password.php');
         exit;
     }
     return $u;
@@ -885,4 +895,203 @@ function portal_url(): string {
         return root_url() . 'portal.php';
     }
     return root_url();
+}
+
+/** Menu superior unificado para todas as páginas (referência: index.php). */
+function render_unified_nav(array $user, string $activePage = ''): void {
+    $isAdmin = (($user['role'] ?? '') === 'admin');
+    $pUrl = function_exists('portal_url') ? portal_url() : 'portal.php';
+    $initial = mb_strtoupper(mb_substr((string)($user['name'] ?? 'U'), 0, 1));
+    ?>
+      <div class="sr-nav-links" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+        <a href="index.php#videoconferencia" class="sr-btn sr-btn-secondary sr-btn-sm" title="Videoconferência" aria-label="Videoconferência">🎥</a>
+        <a href="<?= e($pUrl) ?>" class="sr-btn sr-btn-secondary sr-btn-sm">Portal</a>
+        <a href="chat.php" class="sr-btn sr-btn-secondary sr-btn-sm">💬 Chat</a>
+        <a href="users.php" class="sr-btn sr-btn-secondary sr-btn-sm">👥 Usuários</a>
+        <?php if ($isAdmin && is_file(__DIR__ . '/admin_layout.php')): require_once __DIR__ . '/admin_layout.php'; ?>
+          <div class="sr-dropdown" id="adminDropdownContainer">
+            <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" id="adminDropdownBtn" onclick="event.stopPropagation(); var c = document.getElementById('adminDropdownContainer'); if (c) c.classList.toggle('active');">
+              ⚙️ Administração <span style="font-size: 0.72rem; margin-left: 3px;">▼</span>
+            </button>
+            <div class="sr-dropdown-menu" id="adminDropdownMenu">
+              <?php admin_layout_dropdown_items($activePage); ?>
+            </div>
+          </div>
+          <script>
+            if (!window.__srUnifiedNavBound) {
+              window.__srUnifiedNavBound = true;
+              document.addEventListener('click', function (e) {
+                var c = document.getElementById('adminDropdownContainer');
+                if (c && !c.contains(e.target)) c.classList.remove('active');
+              });
+            }
+          </script>
+        <?php endif; ?>
+        <div class="sr-user-pill">
+          <div class="sr-user-avatar"><?= e($initial) ?></div>
+          <span><?= e((string)($user['name'] ?? '')) ?></span>
+        </div>
+        <a href="logout.php" class="sr-btn sr-btn-danger sr-btn-sm">Sair</a>
+      </div>
+      <style>
+        #srChatBalloon {
+          position: fixed;
+          left: 20px;
+          bottom: 24px;
+          z-index: 9999;
+          width: 320px;
+          max-width: calc(100vw - 40px);
+          background: linear-gradient(135deg, rgba(15, 23, 42, 0.97), rgba(30, 41, 59, 0.97));
+          border: 1px solid rgba(0, 210, 255, 0.55);
+          border-radius: 18px 18px 18px 4px;
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 18px rgba(0, 210, 255, 0.22);
+          padding: 12px 34px 12px 14px;
+          display: none;
+          align-items: center;
+          gap: 12px;
+          cursor: pointer;
+          color: #f8fafc;
+          animation: srBalloonIn .25s ease-out;
+        }
+        #srChatBalloon::after {
+          content: '';
+          position: absolute;
+          left: 14px;
+          bottom: -10px;
+          width: 0;
+          height: 0;
+          border-style: solid;
+          border-width: 10px 12px 0 0;
+          border-color: rgba(0, 210, 255, 0.55) transparent transparent transparent;
+        }
+        #srChatBalloon:hover {
+          border-color: rgba(0, 210, 255, 0.9);
+          transform: translateY(-2px);
+          transition: transform .15s ease, border-color .15s ease;
+        }
+        @keyframes srBalloonIn {
+          from { opacity: 0; transform: translateY(14px) scale(0.96); }
+          to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .sr-balloon-icon {
+          width: 42px;
+          height: 42px;
+          border-radius: 50%;
+          background: linear-gradient(135deg, #00d2ff, #0284c7);
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+          box-shadow: 0 4px 12px rgba(0, 210, 255, 0.35);
+        }
+        .sr-balloon-body { min-width: 0; flex: 1; }
+        .sr-balloon-title { font-weight: 700; font-size: .88rem; color: #38bdf8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .sr-balloon-text { font-size: .82rem; color: #e2e8f0; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+        .sr-balloon-meta { font-size: .72rem; color: #94a3b8; margin-top: 4px; }
+        #srChatBalloonClose {
+          position: absolute;
+          top: 8px;
+          right: 8px;
+          width: 22px;
+          height: 22px;
+          border-radius: 50%;
+          border: 1px solid rgba(148, 163, 184, 0.35);
+          background: rgba(15, 23, 42, 0.8);
+          color: #cbd5e1;
+          font-size: 13px;
+          line-height: 1;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          padding: 0;
+        }
+        #srChatBalloonClose:hover {
+          background: rgba(239, 68, 68, 0.25);
+          border-color: rgba(248, 113, 113, 0.7);
+          color: #fecaca;
+        }
+      </style>
+      <div id="srChatBalloon" role="alert" title="Clique para abrir a conversa em uma nova aba">
+        <div class="sr-balloon-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+          </svg>
+        </div>
+        <div class="sr-balloon-body">
+          <div class="sr-balloon-title" id="srChatBalloonTitle">Nova mensagem</div>
+          <div class="sr-balloon-text" id="srChatBalloonText"></div>
+          <div class="sr-balloon-meta" id="srChatBalloonMeta">Clique para abrir o chat</div>
+        </div>
+        <button type="button" id="srChatBalloonClose" aria-label="Fechar aviso" title="Fechar">✕</button>
+      </div>
+      <script>
+        if (!window.__srChatBalloonInit) {
+          window.__srChatBalloonInit = true;
+          (function () {
+            var DISMISS_KEY = 'sr_chat_balloon_dismissed_id';
+            var currentMsg = null;
+            var box = document.getElementById('srChatBalloon');
+            var titleEl = document.getElementById('srChatBalloonTitle');
+            var textEl = document.getElementById('srChatBalloonText');
+            var metaEl = document.getElementById('srChatBalloonMeta');
+            var closeBtn = document.getElementById('srChatBalloonClose');
+            if (!box || !closeBtn) return;
+
+            function getDismissedId() {
+              try { return parseInt(sessionStorage.getItem(DISMISS_KEY) || '0', 10) || 0; } catch (e) { return 0; }
+            }
+            function setDismissedId(id) {
+              try { sessionStorage.setItem(DISMISS_KEY, String(id || 0)); } catch (e) {}
+            }
+            function hideBalloon() {
+              box.style.display = 'none';
+            }
+
+            closeBtn.addEventListener('click', function (e) {
+              e.stopPropagation();
+              if (currentMsg && currentMsg.id) setDismissedId(currentMsg.id);
+              hideBalloon();
+            });
+
+            box.addEventListener('click', function () {
+              if (!currentMsg) return;
+              if (currentMsg.id) setDismissedId(currentMsg.id);
+              hideBalloon();
+              window.open('chat.php?peer=' + encodeURIComponent(currentMsg.sender_id), '_blank', 'noopener');
+            });
+
+            function checkMessages() {
+              fetch('chat.php?api=notifications', { cache: 'no-store' })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (d) {
+                  if (!d || !d.ok || !d.latest) {
+                    currentMsg = null;
+                    hideBalloon();
+                    return;
+                  }
+                  var m = d.latest;
+                  var isOnChatSamePeer = /\/chat\.php$/i.test(location.pathname) &&
+                    (window.__srActiveChatPeerId === m.sender_id);
+                  if (isOnChatSamePeer || m.id <= getDismissedId()) {
+                    hideBalloon();
+                    return;
+                  }
+                  currentMsg = m;
+                  titleEl.textContent = (m.is_ai ? '🤖 ' : '💬 ') + m.sender_name + ' enviou uma mensagem';
+                  textEl.textContent = m.message ? m.message : (m.attachment_name ? ('📎 ' + m.attachment_name) : 'Nova mensagem');
+                  metaEl.textContent = d.unread_total > 1
+                    ? (d.unread_total + ' mensagens não lidas · Clique para abrir')
+                    : 'Clique para abrir a conversa';
+                  box.style.display = 'flex';
+                })
+                .catch(function () {});
+            }
+
+            setTimeout(checkMessages, 800);
+            setInterval(checkMessages, 4000);
+          })();
+        }
+      </script>
+    <?php
 }

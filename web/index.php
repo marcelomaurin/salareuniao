@@ -32,6 +32,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'quick
     exit;
 }
 
+// Ação de Criar Tarefa para o Usuário Logado
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'create_my_task') {
+    verify_csrf();
+    require_once __DIR__ . '/lib/portal.php';
+    portal_ensure_schema($pdo);
+
+    $portalId = (int)($_POST['portal_id'] ?? 0);
+    $title = mb_substr(trim((string)($_POST['title'] ?? '')), 0, 200);
+    $description = trim((string)($_POST['description'] ?? ''));
+    $priority = in_array((string)($_POST['priority'] ?? ''), ['baixa', 'media', 'alta'], true) ? (string)$_POST['priority'] : 'media';
+    $isPlanned = ((int)($_POST['is_planned'] ?? 1)) === 1 ? 1 : 0;
+    $dueDate = mb_substr(trim((string)($_POST['due_date'] ?? '')), 0, 20) ?: null;
+
+    if ($portalId <= 0 || $title === '') {
+        header('Location: index.php?err=' . urlencode('Selecione um portal e informe o título da tarefa.'));
+        exit;
+    }
+
+    $stP = $pdo->prepare('SELECT * FROM portals WHERE id = ? AND active = 1 LIMIT 1');
+    $stP->execute([$portalId]);
+    $targetPortal = $stP->fetch();
+    $roleP = $targetPortal ? portal_role($pdo, $user, $targetPortal) : null;
+    if (!$targetPortal || !portal_can_edit($roleP)) {
+        header('Location: index.php?err=' . urlencode('Você não tem permissão para criar tarefas neste portal.'));
+        exit;
+    }
+
+    $pdo->prepare('INSERT INTO portal_tasks (portal_id, title, description, assigned_to, is_planned, priority, status, start_date, due_date, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        ->execute([$portalId, $title, $description, (int)$user['id'], $isPlanned, $priority, 'pendente', date('Y-m-d'), $dueDate, (int)$user['id']]);
+    header('Location: index.php?msg=task_created');
+    exit;
+}
+
 // Ação de Excluir Sala de Reunião
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_room') {
     $token = $_POST['csrf'] ?? null;
@@ -225,6 +258,36 @@ try {
         $fullBaseUrl = $scheme . '://' . $host . '/' . ltrim($rawBaseUrl, '/');
     }
     $fullBaseUrl = rtrim($fullBaseUrl, '/');
+
+    // Tarefas atribuídas ao usuário logado
+    $myTasks = [];
+    try {
+        $stMyTasks = $pdo->prepare("
+            SELECT t.id, t.title, t.status, t.priority, t.due_date, p.name AS portal_name, p.slug AS portal_slug
+            FROM portal_tasks t
+            JOIN portals p ON p.id = t.portal_id
+            WHERE t.assigned_to = ? AND p.active = 1 AND t.status <> 'concluida'
+            ORDER BY COALESCE(NULLIF(t.due_date, ''), '9999-12-31') ASC, t.id DESC
+            LIMIT 20
+        ");
+        $stMyTasks->execute([(int)$user['id']]);
+        $myTasks = $stMyTasks->fetchAll();
+    } catch (Throwable $e) {}
+
+    // Portais vinculados ao usuário (membro ou público/interno)
+    $myPortals = [];
+    try {
+        $stMyPortals = $pdo->prepare("
+            SELECT DISTINCT p.id, p.name, p.slug, p.description, p.visibility, p.color,
+                   COALESCE(m.role, 'visitor') AS my_role
+            FROM portals p
+            LEFT JOIN portal_members m ON m.portal_id = p.id AND m.user_id = ?
+            WHERE p.active = 1 AND (m.user_id IS NOT NULL OR p.visibility IN ('internal', 'public'))
+            ORDER BY p.name ASC
+        ");
+        $stMyPortals->execute([(int)$user['id']]);
+        $myPortals = $stMyPortals->fetchAll();
+    } catch (Throwable $e) {}
 } catch (Throwable $e) {
     http_response_code(500);
     die('<div style="font-family: sans-serif; padding: 30px; background: #0b1120; color: #f1f5f9; min-height: 100vh;">'
@@ -243,6 +306,14 @@ try {
   <title>Central de Videoconferências - <?= e(site_name()) ?></title>
   <link rel="stylesheet" href="assets/css/salareuniao.css?v=20260919_3">
   <style>
+    .sr-topbar-inner,
+    main.sr-container {
+      max-width: 100%;
+      width: 100%;
+      padding-left: 16px;
+      padding-right: 16px;
+      box-sizing: border-box;
+    }
     .sr-rooms-grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
@@ -359,29 +430,18 @@ try {
         <span class="sr-brand-badge">WebRTC Pro</span>
       </div>
 
-      <div class="sr-nav-links">
-        <a href="<?= e(portal_url()) ?>" class="sr-btn sr-btn-secondary sr-btn-sm">&larr; Portal Principal</a>
-        <?php if (!empty($user['role']) && $user['role'] === 'admin'): ?>
-          <div class="sr-dropdown" id="adminDropdownContainer">
-            <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" id="adminDropdownBtn" onclick="toggleAdminDropdown(event)">
-              ⚙️ Administração <span style="font-size: 0.72rem; margin-left: 3px;">▼</span>
-            </button>
-            <div class="sr-dropdown-menu" id="adminDropdownMenu">
-              <?php require_once __DIR__ . '/lib/admin_layout.php'; admin_layout_dropdown_items('index.php'); ?>
-            </div>
-          </div>
-        <?php endif; ?>
-        <div class="sr-user-pill">
-          <div class="sr-user-avatar"><?=strtoupper(substr($user['name'], 0, 1))?></div>
-          <span><?=e($user['name'])?></span>
-        </div>
-        <a href="logout.php" class="sr-btn sr-btn-danger sr-btn-sm">Sair</a>
-      </div>
+      <?php render_unified_nav($user, 'index.php'); ?>
     </div>
   </header>
 
   <!-- Container -->
   <main class="sr-container">
+
+    <?php if (($_GET['msg'] ?? '') === 'task_created'): ?>
+      <div style="margin-bottom: 20px; background: rgba(34, 197, 94, 0.15); border: 1px solid rgba(34, 197, 94, 0.3); color: #86efac; padding: 12px 18px; border-radius: 10px; font-size: 0.95rem; display: flex; align-items: center; gap: 8px;">
+        <span>✅</span> Tarefa criada e adicionada às suas tarefas!
+      </div>
+    <?php endif; ?>
 
     <?php if (($_GET['msg'] ?? '') === 'deleted'): ?>
       <div style="margin-bottom: 20px; background: rgba(34, 197, 94, 0.15); border: 1px solid rgba(34, 197, 94, 0.3); color: #86efac; padding: 12px 18px; border-radius: 10px; font-size: 0.95rem; display: flex; align-items: center; gap: 8px;">
@@ -447,30 +507,8 @@ try {
       </div>
     </section>
 
-    <!-- Hero Banner -->
-    <section class="sr-hero" id="videoconferencia" style="scroll-margin-top: 90px;">
-      <div>
-        <h1 style="font-size: 1.85rem; margin-bottom: 8px;">Videoconferências Criptografadas em Tempo Real</h1>
-        <p style="color: var(--text-muted); max-width: 650px;">
-          Crie uma reunião e compartilhe o convite. O convidado não precisa de conta: informa o nome e aguarda sua autorização na sala de espera.
-        </p>
-      </div>
-      <div class="sr-hero-actions">
-        <form method="post" style="display: inline;">
-          <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
-          <input type="hidden" name="action" value="quick_meeting">
-          <button type="submit" class="sr-btn sr-btn-primary sr-btn-lg">
-            <span style="font-size: 1.2rem;">⚡</span> Iniciar Reunião Imediata
-          </button>
-        </form>
-        <a href="room_create.php" class="sr-btn sr-btn-secondary sr-btn-lg">
-          <span>📅</span> Agendar Reunião
-        </a>
-      </div>
-    </section>
-
     <!-- KPI Stats Cards -->
-    <section class="sr-stats-grid">
+    <section class="sr-stats-grid" id="videoconferencia" style="scroll-margin-top: 90px;">
       <div class="sr-stat-card">
         <div class="sr-stat-label">Minhas Salas Criadas</div>
         <div class="sr-stat-value"><?=(int)($my['total_rooms'] ?? 0)?></div>
@@ -491,9 +529,16 @@ try {
 
     <!-- Rooms List Section -->
     <section>
-      <div class="sr-section-heading">
+      <div class="sr-section-heading" style="flex-wrap:wrap;gap:10px;">
         <h2>Suas Salas de Videoconferência</h2>
-        <a href="room_create.php" class="sr-btn sr-btn-primary sr-btn-sm">+ Nova Sala</a>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <form method="post" style="display: inline; margin: 0;">
+            <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
+            <input type="hidden" name="action" value="quick_meeting">
+            <button type="submit" class="sr-btn sr-btn-primary sr-btn-sm">⚡ Reunião Imediata</button>
+          </form>
+          <a href="room_create.php" class="sr-btn sr-btn-secondary sr-btn-sm">+ Nova Sala / Agendar</a>
+        </div>
       </div>
 
       <?php if (empty($rooms)): ?>
@@ -606,6 +651,108 @@ try {
         </div>
       <?php endif; ?>
     </section>
+
+    <!-- Minhas Tarefas e Portais Vinculados -->
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:20px;margin-top:28px;">
+      <section class="sr-card" style="padding:20px;">
+        <div class="sr-section-heading" style="margin-bottom:14px;">
+          <h2>✅ Minhas Tarefas (<?= count($myTasks) ?>)</h2>
+          <?php if (!empty($myPortals)): ?>
+            <button type="button" class="sr-btn sr-btn-primary sr-btn-sm" onclick="document.getElementById('dlgNewMyTask').showModal()">+ Nova Tarefa</button>
+          <?php endif; ?>
+        </div>
+        <?php if (empty($myTasks)): ?>
+          <p style="color:var(--text-muted);font-size:0.9rem;">Nenhuma tarefa pendente atribuída a você.</p>
+        <?php else: ?>
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <?php foreach ($myTasks as $mt): ?>
+              <a href="portal_view.php?site=<?= e($mt['portal_slug']) ?>&p=tasks" style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border-glass);text-decoration:none;color:var(--text-main);">
+                <div style="min-width:0;">
+                  <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><?= e($mt['title']) ?></div>
+                  <div style="font-size:0.78rem;color:var(--text-muted);">🏢 <?= e($mt['portal_name']) ?><?= !empty($mt['due_date']) ? ' · 📅 ' . e($mt['due_date']) : '' ?></div>
+                </div>
+                <span class="sr-badge"><?= $mt['status'] === 'em_andamento' ? 'Em andamento' : 'Pendente' ?></span>
+              </a>
+            <?php endforeach; ?>
+          </div>
+        <?php endif; ?>
+      </section>
+
+      <section class="sr-card" style="padding:20px;">
+        <div class="sr-section-heading" style="margin-bottom:14px;">
+          <h2>🏢 Portais Vinculados (<?= count($myPortals) ?>)</h2>
+          <a href="portal.php" class="sr-btn sr-btn-secondary sr-btn-sm">Ver todos</a>
+        </div>
+        <?php if (empty($myPortals)): ?>
+          <p style="color:var(--text-muted);font-size:0.9rem;">Você ainda não está vinculado a nenhum portal.</p>
+        <?php else: ?>
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <?php foreach ($myPortals as $mp): ?>
+              <a href="portal_view.php?site=<?= e($mp['slug']) ?>" style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border-glass);text-decoration:none;color:var(--text-main);">
+                <div style="min-width:0;">
+                  <div style="font-weight:600;"><?= e($mp['name']) ?></div>
+                  <?php if (!empty($mp['description'])): ?>
+                    <div style="font-size:0.78rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><?= e($mp['description']) ?></div>
+                  <?php endif; ?>
+                </div>
+                <span class="sr-badge"><?= ($mp['my_role'] === 'owner') ? 'Proprietário' : (($mp['my_role'] === 'member') ? 'Membro' : 'Visitante') ?></span>
+              </a>
+            <?php endforeach; ?>
+          </div>
+        <?php endif; ?>
+      </section>
+    </div>
+
+    <?php if (!empty($myPortals)): ?>
+    <dialog id="dlgNewMyTask" style="margin:auto;background:var(--bg-base);color:var(--text-main);border:1px solid var(--border-glass);border-radius:var(--radius-lg);padding:26px;width:min(520px,calc(100vw - 32px));box-shadow:var(--shadow-md);">
+      <form method="post">
+        <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
+        <input type="hidden" name="action" value="create_my_task">
+        <h3 style="margin:0 0 16px;font-size:1.2rem;">Nova Tarefa</h3>
+        <div class="sr-form-group">
+          <label class="sr-label">Portal</label>
+          <select name="portal_id" class="sr-input" required>
+            <?php foreach ($myPortals as $mp): if ($mp['my_role'] === 'visitor') continue; ?>
+              <option value="<?= (int)$mp['id'] ?>"><?= e($mp['name']) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="sr-form-group">
+          <label class="sr-label">Título</label>
+          <input type="text" name="title" class="sr-input" required maxlength="200" placeholder="Ex: Revisar documentação">
+        </div>
+        <div class="sr-form-group">
+          <label class="sr-label">Descrição (opcional)</label>
+          <textarea name="description" class="sr-input" rows="2"></textarea>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;">
+          <div class="sr-form-group">
+            <label class="sr-label">Prioridade</label>
+            <select name="priority" class="sr-input">
+              <option value="baixa">Baixa</option>
+              <option value="media" selected>Média</option>
+              <option value="alta">Alta</option>
+            </select>
+          </div>
+          <div class="sr-form-group">
+            <label class="sr-label">Tipo</label>
+            <select name="is_planned" class="sr-input">
+              <option value="1" selected>Planejada</option>
+              <option value="0">Não planejada</option>
+            </select>
+          </div>
+          <div class="sr-form-group">
+            <label class="sr-label">Prazo (opcional)</label>
+            <input type="date" name="due_date" class="sr-input">
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
+          <button type="button" class="sr-btn sr-btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button>
+          <button type="submit" class="sr-btn sr-btn-primary">Criar Tarefa</button>
+        </div>
+      </form>
+    </dialog>
+    <?php endif; ?>
 
     <?php
       $siteRooms = [];

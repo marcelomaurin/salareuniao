@@ -29,8 +29,17 @@ try {
     }
 } catch (Throwable $e) {}
 
+try {
+    if (db_is_pgsql($pdo)) {
+        $pdo->exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP NULL');
+    } else {
+        try { $pdo->exec('ALTER TABLE users ADD COLUMN last_seen_at DATETIME NULL'); } catch (Throwable $e) {}
+    }
+    $pdo->prepare('UPDATE users SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([(int)$u['id']]);
+} catch (Throwable $e) {}
+
 $st = $pdo->prepare("
-    SELECT u.id, u.name, u.email, u.role, u.cargo, u.sessao, u.superior_id, u.site_id, u.is_ai,
+    SELECT u.id, u.name, u.email, u.role, u.cargo, u.sessao, u.ramal, u.telefone, u.superior_id, u.site_id, u.is_ai,
            sup.name AS superior_name, s.name AS site_name,
            (SELECT COUNT(*) FROM direct_messages dm
             WHERE dm.sender_id = u.id AND dm.recipient_id = ? AND dm.read_at IS NULL) AS unread_count

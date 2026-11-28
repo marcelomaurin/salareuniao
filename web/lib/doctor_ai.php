@@ -13,7 +13,7 @@ function doctor_ai_load_config(PDO $pdo): array
         'api_key' => '',
         'temperature' => 0.7,
         'max_tokens' => 1024,
-        'timeout' => 60,
+        'timeout' => 300,
         'system_prompt' => 'Você é o Doctor, assistente de Inteligência Artificial integrado ao Sala Reunião. Responda em português de forma clara, objetiva e prestativa.',
     ];
 
@@ -198,7 +198,10 @@ function doctor_ai_call(array $cfg, array $messages): array
         $headers[] = 'Authorization: Bearer ' . trim((string)$cfg['api_key']);
     }
 
-    $timeout = max(5, (int)($cfg['timeout'] ?? 60));
+    $timeout = max(300, (int)($cfg['timeout'] ?? 300));
+    if (function_exists('set_time_limit')) {
+        @set_time_limit($timeout + 30);
+    }
 
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
@@ -207,7 +210,7 @@ function doctor_ai_call(array $cfg, array $messages): array
             CURLOPT_POSTFIELDS => $payload,
             CURLOPT_HTTPHEADER => $headers,
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => min(10, $timeout),
+            CURLOPT_CONNECTTIMEOUT => min(15, $timeout),
             CURLOPT_TIMEOUT => $timeout,
         ]);
         $raw = curl_exec($ch);

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Maurinsoft Sala Reunião - Gestão Resiliente de Dispositivos e Mídia (MeetingMedia)
  * - Modelo de permissões em 3 níveis: User Preference, Admin Permission, Room Policy
  * - Suspensão reversível de vídeo (replaceTrack(null)) sem perda da captura local
@@ -65,27 +65,41 @@
   async function initLocalMedia() {
     let hasVideo = false;
     let hasAudio = false;
+    const isAudioOnly = !!(window.MEETING_AUDIO_ONLY || (window.MEETING_CONFIG && window.MEETING_CONFIG.audioOnly));
 
-    try {
-      localStream = await navigator.mediaDevices.getUserMedia({
-        video: MEDIA_PROFILE_NORMAL,
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          latency: 0
-        }
-      });
-      hasVideo = true;
-      hasAudio = true;
-      window.rtcLog && window.rtcLog('LOCAL', 'media-tier1-success');
-    } catch (err1) {
-      console.warn('Tier 1 (Video+Audio) indisponível:', err1.name, err1.message);
+    if (!isAudioOnly) {
       try {
-        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        localStream = await navigator.mediaDevices.getUserMedia({
+          video: MEDIA_PROFILE_NORMAL,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            latency: 0
+          }
+        });
+        hasVideo = true;
         hasAudio = true;
-        if (window.showToast) window.showToast('Câmera ocupada ou indisponível. Entrando em modo áudio.');
-        window.rtcLog && window.rtcLog('LOCAL', 'media-tier2-audio-only');
+        window.rtcLog && window.rtcLog('LOCAL', 'media-tier1-success');
+      } catch (err1) {
+        console.warn('Tier 1 (Video+Audio) indisponível:', err1.name, err1.message);
+      }
+    }
+
+    if (!hasAudio) {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            latency: 0
+          }
+        });
+        hasAudio = true;
+        if (!isAudioOnly && window.showToast) window.showToast('Câmera ocupada ou indisponível. Entrando em modo áudio.');
+        window.rtcLog && window.rtcLog('LOCAL', isAudioOnly ? 'media-audio-only-call' : 'media-tier2-audio-only');
       } catch (err2) {
         console.warn('Tier 2 (Audio) falhou:', err2.name, err2.message);
         localStream = new MediaStream();
@@ -98,10 +112,10 @@
     const audioTracks = localStream ? localStream.getAudioTracks() : [];
 
     const cfg = window.MEETING_CONFIG || {};
-    // Ativa a câmera automaticamente ao entrar se o dispositivo estiver disponível
-    camera_user_enabled = hasVideo && (cameraTrack !== null);
-    camera_admin_allowed = true;
-    camera_room_allowed = true;
+    // Ativa a câmera automaticamente ao entrar se o dispositivo estiver disponível e não for ligação somente áudio
+    camera_user_enabled = !isAudioOnly && hasVideo && (cameraTrack !== null);
+    camera_admin_allowed = !isAudioOnly;
+    camera_room_allowed = !isAudioOnly;
 
     microphone_user_enabled = hasAudio && (audioTracks.length > 0);
     microphone_admin_allowed = true;
@@ -478,6 +492,9 @@
   }
 
   async function toggleCamera() {
+    if (window.MEETING_AUDIO_ONLY || (window.MEETING_CONFIG && window.MEETING_CONFIG.audioOnly)) {
+      return;
+    }
     const cfg = window.MEETING_CONFIG || {};
     if (!camera_admin_allowed) {
       if (window.showToast) window.showToast('🚫 O uso de câmera está bloqueado pelo administrador.');

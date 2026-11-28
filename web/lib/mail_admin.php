@@ -83,6 +83,8 @@ function admin_handle_mail_settings_post(array $config, array $admin): ?array {
     if($new['timeout']<3||$new['timeout']>120) $new['timeout']=15;
 
     $pass=(string)($_POST['mail_password']??'');
+    // Senha de app do Google é exibida em blocos ("abcd efgh ijkl mnop"); os espaços não fazem parte da senha
+    if(preg_match('/(^|\.)(gmail|googlemail)\.com$/i',$new['host'])) $pass=preg_replace('/\s+/','',$pass)??$pass;
     $clear=!empty($_POST['mail_password_clear']);
     if(str_contains($pass,"\n")||str_contains($pass,"\r")) $errors[]='a senha contém quebra de linha';
     $current=mail_settings($config);
@@ -105,8 +107,12 @@ function admin_handle_mail_settings_post(array $config, array $admin): ?array {
         $log=$new;
         audit_log('mail.settings_update','system_parameters','mail',$log+['password_changed'=>$pass!==''||$clear]);
     }
+    $warn='';
+    if($new['driver']==='smtp'&&preg_match('/(^|\.)(gmail|googlemail)\.com$/i',$new['host'])&&$new['username']!==''&&strtolower($new['from'])!==strtolower($new['username'])){
+        $warn=' Atenção: no Gmail o remetente deve ser o próprio usuário ('.$new['username'].') ou um alias cadastrado nele; senão o Gmail troca o remetente.';
+    }
     return $okAll
-        ? ['ok'=>true,'msg'=>'Configuração de e-mail salva. Use "Enviar e-mail de teste" para conferir.','action'=>$action]
+        ? ['ok'=>true,'msg'=>'Configuração de e-mail salva. Use "Enviar e-mail de teste" para conferir.'.$warn,'action'=>$action]
         : ['ok'=>false,'msg'=>'Erro ao gravar no banco. Verifique se a tabela system_parameters existe.','action'=>$action];
 }
 
@@ -147,6 +153,28 @@ function admin_render_mail_settings(array $config, ?array $result=null): void {
       <form method="post" autocomplete="off" id="srMailForm">
         <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
         <input type="hidden" name="action" value="mail_save">
+        <?php
+          $hostLc=strtolower($s['host']);
+          $provider=preg_match('/(^|\.)(gmail|googlemail)\.com$/',$hostLc)?'gmail':(str_contains($hostLc,'hostinger')?'hostinger':'custom');
+        ?>
+        <div data-mail-smtp style="margin-bottom:16px">
+          <label class="sr-label" for="mail_provider">Provedor de e-mail</label>
+          <select class="sr-input" id="mail_provider" style="max-width:360px">
+            <option value="gmail"<?=$sel($provider,'gmail')?>>Gmail / Google Workspace</option>
+            <option value="hostinger"<?=$sel($provider,'hostinger')?>>Hostinger</option>
+            <option value="custom"<?=$sel($provider,'custom')?>>Outro servidor SMTP (personalizado)</option>
+          </select>
+          <div class="sr-hint" data-provider-hint="gmail" style="margin-top:8px">
+            <strong>Gmail:</strong> servidor smtp.gmail.com, porta 587 com STARTTLS. A conta Google precisa ter a <strong>verificação em duas etapas</strong> ativa;
+            depois crie uma <strong>senha de app</strong> em <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a> e cole aqui (os espaços são ignorados).
+            Use o e-mail completo como usuário e, como remetente, o mesmo e-mail (ou um alias configurado no Gmail). Limite do Gmail: cerca de 500 envios por dia.
+          </div>
+          <div class="sr-hint" data-provider-hint="hostinger" style="margin-top:8px">
+            <strong>Hostinger:</strong> servidor smtp.hostinger.com, porta 465 com SSL (a 587 com STARTTLS também funciona).
+            Use o e-mail completo criado no hPanel (ex.: contato@seudominio.com.br) como usuário e a senha dessa caixa de e-mail. O remetente deve ser o mesmo e-mail.
+          </div>
+          <div class="sr-hint" data-provider-hint="custom" style="margin-top:8px">Preencha servidor, porta e criptografia conforme o seu provedor.</div>
+        </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin-bottom:16px">
           <div>
             <label class="sr-label" for="mail_driver">Modo de envio</label>
@@ -242,7 +270,27 @@ function admin_render_mail_settings(array $config, ?array $result=null): void {
     <script>
     (function(){
       var f=document.getElementById('srMailForm'); if(!f) return;
-      var drv=f.querySelector('#mail_driver'), auth=f.querySelector('#mail_auth');
+      var drv=f.querySelector('#mail_driver'), auth=f.querySelector('#mail_auth'), prov=f.querySelector('#mail_provider');
+      var presets={gmail:{host:'smtp.gmail.com',port:587,enc:'tls'},hostinger:{host:'smtp.hostinger.com',port:465,enc:'ssl'}};
+      function hints(){ f.querySelectorAll('[data-provider-hint]').forEach(function(el){ el.style.display=el.getAttribute('data-provider-hint')===prov.value?'':'none'; }); }
+      if(prov){
+        prov.addEventListener('change',function(){
+          var p=presets[prov.value];
+          if(p){
+            f.querySelector('#mail_host').value=p.host; f.querySelector('#mail_port').value=p.port;
+            f.querySelector('#mail_encryption').value=p.enc; auth.checked=true;
+            var u=f.querySelector('#mail_username'), from=f.querySelector('#mail_from');
+            if(u.value && !from.value) from.value=u.value;
+            sync();
+          }
+          hints();
+        });
+        f.querySelector('#mail_username').addEventListener('change',function(){
+          var from=f.querySelector('#mail_from');
+          if(prov.value!=='custom' && !from.value) from.value=this.value;
+        });
+        hints();
+      }
       function sync(){
         var smtp=drv.value==='smtp';
         f.querySelectorAll('[data-mail-smtp]').forEach(function(el){ el.style.display=smtp?'':'none'; });

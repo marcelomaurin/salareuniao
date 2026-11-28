@@ -6,17 +6,21 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
-  Menus, LCLType, Types, uIcqTheme, uApiClient, uAIAssistant, uMeetingView,
-  uDirectChat, uNotifyHint;
+  Menus, LCLType, LCLIntf, Types, uAppLog, uIcqTheme, uApiClient, uAIAssistant, uMeetingView,
+  uDirectChat, uNotifyHint, uMediaSettings, uSipClient;
 
 type
-  TListEntryKind = (lekGroupHeader, lekRoom, lekUser);
+  TListEntryKind = (lekGroupHeader, lekPortalHeader, lekPortalLink, lekRoom, lekUser, lekTask);
 
   TListEntry = record
     Kind: TListEntryKind;
     GroupTitle: string;
+    PortalSlug: string;
+    PortalPage: string;
+    Indent: Integer;
     Room: TRoomItem;
     User: TUserContact;
+    Task: TTaskItem;
   end;
 
   { TFormMain }
@@ -35,11 +39,15 @@ type
     MiAbrir: TMenuItem;
     MiBuscar: TMenuItem;
     MiBuscarRede: TMenuItem;
+    MiConfigMedia: TMenuItem;
     MiRoomDelete: TMenuItem;
     MiRoomOpen: TMenuItem;
     MiRoomSep: TMenuItem;
+    MiUserAudioCall: TMenuItem;
     MiUserChat: TMenuItem;
     MiUserClear: TMenuItem;
+    MiUserVideoCall: TMenuItem;
+    MiLogout: TMenuItem;
     MiSair: TMenuItem;
     MiSep1: TMenuItem;
     MiSep2: TMenuItem;
@@ -71,10 +79,13 @@ type
       Shift: TShiftState; X, Y: Integer);
     procedure MiAbrirClick(Sender: TObject);
     procedure MiBuscarRedeClick(Sender: TObject);
+    procedure MiConfigMediaClick(Sender: TObject);
     procedure MiRoomDeleteClick(Sender: TObject);
     procedure MiRoomOpenClick(Sender: TObject);
+    procedure MiUserAudioCallClick(Sender: TObject);
     procedure MiUserChatClick(Sender: TObject);
     procedure MiUserClearClick(Sender: TObject);
+    procedure MiUserVideoCallClick(Sender: TObject);
     procedure MiSairClick(Sender: TObject);
     procedure MiSobreClick(Sender: TObject);
     procedure PaintBoxHeaderFlowerPaint(Sender: TObject);
@@ -87,9 +98,13 @@ type
     FForceExit: Boolean;
     FLastUnreadIds: array of Integer;
     FLastUnreadCounts: array of Integer;
+    FSip: TSipClientManager;
+    procedure OnSipStatus(const AStatusText: string);
     function GetPrevUnread(AUserId: Integer): Integer;
     procedure SyncUnreadSnapshot(ANotify: Boolean);
     procedure OpenSelectedRoom;
+    procedure StartCallWithPeer(const APeer: TUserContact; AVideoCall: Boolean);
+    procedure StartUserCall(AVideoCall: Boolean);
     procedure RestoreFromTray;
     procedure RebuildRoomList;
     procedure LoadRoomsFromServer;
@@ -177,6 +192,18 @@ begin
   LoadRoomsFromServer;
   if EdtSearch.CanFocus then
     EdtSearch.SetFocus;
+end;
+
+procedure TFormMain.MiConfigMediaClick(Sender: TObject);
+var
+  Dlg: TFormMediaSettings;
+begin
+  Dlg := TFormMediaSettings.CreateNew(Self);
+  try
+    Dlg.ShowModal;
+  finally
+    Dlg.Free;
+  end;
 end;
 
 procedure TFormMain.MiSobreClick(Sender: TObject);
@@ -299,18 +326,53 @@ begin
 
   LblFooterStatus.Caption := 'Sincronizando salas e usuários...';
   Application.ProcessMessages;
-  if ApiClient.FetchRooms(Scope, ErrMsg) then
-  begin
-    ApiClient.FetchUsers(UserErr);
-    ApiClient.FetchSites(UserErr);
-    SyncUnreadSnapshot(True);
-    RebuildRoomList;
-    LblFooterStatus.Caption := Format('%s · %d sala(s) · API v%s',
-      [CboStatus.Text, Length(ApiClient.Rooms), ApiClient.DisplayApiVersion]);
-  end
-  else
-  begin
-    LblFooterStatus.Caption := 'Erro: ' + ErrMsg;
+  try
+    if ApiClient.FetchRooms(Scope, ErrMsg) then
+    begin
+      if not ApiClient.FetchUsers(UserErr) and (UserErr <> '') then
+        LogError('FetchUsers', UserErr);
+      if not ApiClient.FetchSites(UserErr) and (UserErr <> '') then
+        LogError('FetchSites', UserErr);
+      if not ApiClient.FetchTasks(UserErr) and (UserErr <> '') then
+        LogError('FetchTasks', UserErr);
+
+      try
+        if ApiClient.FetchSipConfig(UserErr) and ApiClient.SipConfig.Enabled then
+        begin
+          if FSip = nil then
+          begin
+            FSip := TSipClientManager.Create;
+            FSip.OnStatus := @OnSipStatus;
+          end;
+          if FSip.Available and (not FSip.Registered) then
+            FSip.ConnectAndRegister(ApiClient.SipConfig.ServerUri,
+              ApiClient.SipConfig.Realm, ApiClient.SipConfig.UserName,
+              ApiClient.SipConfig.UserName);
+        end
+        else if UserErr <> '' then
+          LogError('FetchSipConfig', UserErr);
+      except
+        on E: Exception do
+          LogException('Inicializacao SIP', E, False);
+      end;
+
+      SyncUnreadSnapshot(True);
+      RebuildRoomList;
+      LblFooterStatus.Caption := Format('%s · %d sala(s) · API v%s',
+        [CboStatus.Text, Length(ApiClient.Rooms), ApiClient.DisplayApiVersion]);
+    end
+    else
+    begin
+      if ErrMsg <> '' then
+        LogError('FetchRooms', ErrMsg);
+      LblFooterStatus.Caption := 'Erro: ' + ErrMsg;
+    end;
+  except
+    on E: Exception do
+    begin
+      LogException('LoadRoomsFromServer', E, False);
+      LblFooterStatus.Caption := 'Erro ao sincronizar: ' + E.Message;
+    end;
   end;
 end;
 
@@ -330,6 +392,7 @@ var
     Idx := Length(FEntries);
     SetLength(FEntries, Idx + 1);
     FEntries[Idx].Kind := lekGroupHeader;
+    FEntries[Idx].Indent := 0;
     FEntries[Idx].GroupTitle := Format('%s (%d)', [ATitle, Length(AItems)]);
     LstRooms.Items.Add(FEntries[Idx].GroupTitle);
 
@@ -338,6 +401,7 @@ var
       Idx := Length(FEntries);
       SetLength(FEntries, Idx + 1);
       FEntries[Idx].Kind := lekRoom;
+      FEntries[Idx].Indent := 0;
       FEntries[Idx].Room := AItems[K];
       LstRooms.Items.Add(AItems[K].Name);
     end;
@@ -352,6 +416,7 @@ var
     Idx := Length(FEntries);
     SetLength(FEntries, Idx + 1);
     FEntries[Idx].Kind := lekGroupHeader;
+    FEntries[Idx].Indent := 0;
     FEntries[Idx].GroupTitle := Format('%s (%d)', [ATitle, Length(AUsers)]);
     LstRooms.Items.Add(FEntries[Idx].GroupTitle);
 
@@ -360,51 +425,166 @@ var
       Idx := Length(FEntries);
       SetLength(FEntries, Idx + 1);
       FEntries[Idx].Kind := lekUser;
+      FEntries[Idx].Indent := 0;
       FEntries[Idx].User := AUsers[K];
       LstRooms.Items.Add(AUsers[K].Name);
     end;
   end;
 
-  procedure AddSiteGroups;
+  procedure AddPortalsGroup;
+  const
+    PORTAL_SUB_PAGES: array[0..7] of string = (
+      'docs', 'lists', 'tasks', 'workflows', 'news', 'chat', 'rooms', 'members'
+    );
+    PORTAL_SUB_TITLES: array[0..7] of string = (
+      'Documentos', 'Listas', 'Tarefas', 'Workflows', 'Notícias', 'Conversas', 'Conferências', 'Membros'
+    );
   var
-    SIdx, PIdx, Idx, MatchCount: Integer;
+    SIdx, PIdx, SubIdx, Idx, MatchCount, PortalHeaderIdx, VisiblePortals: Integer;
     SiteParticipants: array of TUserContact;
     P: TUserContact;
+    PortalMatched: Boolean;
+    PSlug: string;
   begin
+    PortalHeaderIdx := Length(FEntries);
+    VisiblePortals := 0;
+
     for SIdx := 0 to High(ApiClient.Sites) do
     begin
+      if ApiClient.Sites[SIdx].Id <= 0 then
+        Continue;
+
+      PSlug := ApiClient.Sites[SIdx].Slug;
       SetLength(SiteParticipants, 0);
+      PortalMatched := (Filter = '') or (Pos(Filter, LowerCase(ApiClient.Sites[SIdx].Name)) > 0);
       for PIdx := 0 to High(ApiClient.Sites[SIdx].Participants) do
       begin
         P := ApiClient.Sites[SIdx].Participants[PIdx];
-        if (Filter <> '') and (Pos(Filter, LowerCase(P.Name)) = 0) and
-           (Pos(Filter, LowerCase(P.Email)) = 0) and
-           (Pos(Filter, LowerCase(ApiClient.Sites[SIdx].Name)) = 0) then
+        if (Filter <> '') and (not PortalMatched) and
+           (Pos(Filter, LowerCase(P.Name)) = 0) and
+           (Pos(Filter, LowerCase(P.Email)) = 0) then
           Continue;
         MatchCount := Length(SiteParticipants);
         SetLength(SiteParticipants, MatchCount + 1);
         SiteParticipants[MatchCount] := P;
       end;
 
-      if (Filter <> '') and (Length(SiteParticipants) = 0) and
-         (Pos(Filter, LowerCase(ApiClient.Sites[SIdx].Name)) = 0) then
+      if (Filter <> '') and (not PortalMatched) and (Length(SiteParticipants) = 0) then
         Continue;
 
+      if VisiblePortals = 0 then
+      begin
+        Idx := Length(FEntries);
+        SetLength(FEntries, Idx + 1);
+        FEntries[Idx].Kind := lekGroupHeader;
+        FEntries[Idx].Indent := 0;
+        FEntries[Idx].GroupTitle := '▼ Portais (0)';
+        LstRooms.Items.Add(FEntries[Idx].GroupTitle);
+      end;
+
+      Inc(VisiblePortals);
       Idx := Length(FEntries);
       SetLength(FEntries, Idx + 1);
-      FEntries[Idx].Kind := lekGroupHeader;
-      FEntries[Idx].GroupTitle := Format('▼ Site: %s (%d)',
+      FEntries[Idx].Kind := lekPortalHeader;
+      FEntries[Idx].Indent := 1;
+      FEntries[Idx].PortalSlug := PSlug;
+      FEntries[Idx].GroupTitle := Format('▼ %s (%d)',
         [ApiClient.Sites[SIdx].Name, Length(SiteParticipants)]);
       LstRooms.Items.Add(FEntries[Idx].GroupTitle);
+
+      if PortalMatched then
+      begin
+        for SubIdx := 0 to High(PORTAL_SUB_PAGES) do
+        begin
+          Idx := Length(FEntries);
+          SetLength(FEntries, Idx + 1);
+          FEntries[Idx].Kind := lekPortalLink;
+          FEntries[Idx].Indent := 1;
+          FEntries[Idx].PortalSlug := PSlug;
+          FEntries[Idx].PortalPage := PORTAL_SUB_PAGES[SubIdx];
+          if PORTAL_SUB_PAGES[SubIdx] = 'members' then
+            FEntries[Idx].GroupTitle := Format('%s (%d)', [PORTAL_SUB_TITLES[SubIdx], Length(SiteParticipants)])
+          else
+            FEntries[Idx].GroupTitle := PORTAL_SUB_TITLES[SubIdx];
+          LstRooms.Items.Add(FEntries[Idx].GroupTitle);
+        end;
+      end;
 
       for PIdx := 0 to High(SiteParticipants) do
       begin
         Idx := Length(FEntries);
         SetLength(FEntries, Idx + 1);
         FEntries[Idx].Kind := lekUser;
+        FEntries[Idx].Indent := 2;
         FEntries[Idx].User := SiteParticipants[PIdx];
         LstRooms.Items.Add(SiteParticipants[PIdx].Name);
       end;
+    end;
+
+    if (VisiblePortals = 0) and (Filter = '') then
+    begin
+      Idx := Length(FEntries);
+      SetLength(FEntries, Idx + 1);
+      FEntries[Idx].Kind := lekGroupHeader;
+      FEntries[Idx].Indent := 0;
+      FEntries[Idx].GroupTitle := '▼ Portais (0)';
+      LstRooms.Items.Add(FEntries[Idx].GroupTitle);
+    end
+    else if VisiblePortals > 0 then
+    begin
+      FEntries[PortalHeaderIdx].GroupTitle := Format('▼ Portais (%d)', [VisiblePortals]);
+      LstRooms.Items[PortalHeaderIdx] := FEntries[PortalHeaderIdx].GroupTitle;
+    end;
+  end;
+
+  procedure AddTasksGroup;
+  var
+    TIdx, Idx, HeaderIdx, MatchCount: Integer;
+    T: TTaskItem;
+  begin
+    HeaderIdx := Length(FEntries);
+    MatchCount := 0;
+
+    for TIdx := 0 to High(ApiClient.Tasks) do
+    begin
+      T := ApiClient.Tasks[TIdx];
+      if (Filter <> '') and (Pos(Filter, LowerCase(T.Title)) = 0) and
+         (Pos(Filter, LowerCase(T.PortalName)) = 0) and
+         (Pos(Filter, LowerCase(T.AssigneeName)) = 0) then
+        Continue;
+
+      if MatchCount = 0 then
+      begin
+        Idx := Length(FEntries);
+        SetLength(FEntries, Idx + 1);
+        FEntries[Idx].Kind := lekGroupHeader;
+        FEntries[Idx].Indent := 0;
+        FEntries[Idx].GroupTitle := '▼ Tarefas (0)';
+        LstRooms.Items.Add(FEntries[Idx].GroupTitle);
+      end;
+
+      Inc(MatchCount);
+      Idx := Length(FEntries);
+      SetLength(FEntries, Idx + 1);
+      FEntries[Idx].Kind := lekTask;
+      FEntries[Idx].Indent := 0;
+      FEntries[Idx].Task := T;
+      LstRooms.Items.Add(T.Title);
+    end;
+
+    if (MatchCount = 0) and (Filter = '') then
+    begin
+      Idx := Length(FEntries);
+      SetLength(FEntries, Idx + 1);
+      FEntries[Idx].Kind := lekGroupHeader;
+      FEntries[Idx].Indent := 0;
+      FEntries[Idx].GroupTitle := '▼ Tarefas (0)';
+      LstRooms.Items.Add(FEntries[Idx].GroupTitle);
+    end
+    else if MatchCount > 0 then
+    begin
+      FEntries[HeaderIdx].GroupTitle := Format('▼ Tarefas (%d)', [MatchCount]);
+      LstRooms.Items[HeaderIdx] := FEntries[HeaderIdx].GroupTitle;
     end;
   end;
 
@@ -462,11 +642,11 @@ begin
     LstRooms.Items.Clear;
     SetLength(FEntries, 0);
     AddGroup('▼ Salas Abertas', OpenArr);
-    AddGroup('▼ Agendadas', SchedArr);
+    AddGroup('▼ Salas de Reunião', SchedArr);
     AddGroup('▼ Encerradas', ClosedArr);
-    AddSiteGroups;
-    if Length(ApiClient.Sites) = 0 then
-      AddUserGroup('▼ Usuários / Chat', UsersArr);
+    AddPortalsGroup;
+    AddTasksGroup;
+    AddUserGroup('▼ Usuários / Chat', UsersArr);
   finally
     LstRooms.Items.EndUpdate;
   end;
@@ -479,12 +659,14 @@ var
   E: TListEntry;
   FlowerCol: TColor;
   Badge: string;
+  IndentPx: Integer;
 begin
   if (Index < 0) or (Index >= Length(FEntries)) then
     Exit;
 
   C := LstRooms.Canvas;
   E := FEntries[Index];
+  IndentPx := E.Indent * 14;
 
   if E.Kind = lekGroupHeader then
   begin
@@ -496,30 +678,84 @@ begin
     Exit;
   end;
 
+  if E.Kind = lekPortalHeader then
+  begin
+    C.Brush.Color := ICQ_PANEL_LIGHT;
+    C.FillRect(ARect);
+    C.Font.Color := ICQ_TEXT_BLUE;
+    C.Font.Style := [fsBold];
+    C.TextOut(ARect.Left + 20, ARect.Top + 6, E.GroupTitle);
+    Exit;
+  end;
+
   if odSelected in State then
     C.Brush.Color := ICQ_LIST_SEL_BG
   else
     C.Brush.Color := ICQ_LIST_BG;
   C.FillRect(ARect);
 
+  if E.Kind = lekPortalLink then
+  begin
+    C.Brush.Style := bsClear;
+    C.Font.Color := ICQ_TEXT_BLUE;
+    C.Font.Style := [];
+    C.TextOut(ARect.Left + 28, ARect.Top + 6, '• ' + E.GroupTitle);
+    Badge := 'abrir';
+    C.Font.Color := ICQ_TEXT_MUTED;
+    C.Font.Size := 8;
+    C.TextOut(ARect.Right - C.TextWidth(Badge) - 8, ARect.Top + 7, Badge);
+    C.Font.Size := 9;
+    C.Brush.Style := bsSolid;
+    Exit;
+  end;
+
+  if E.Kind = lekTask then
+  begin
+    if E.Task.Status = 'concluida' then
+      FlowerCol := ICQ_GREEN
+    else if E.Task.Status = 'em_andamento' then
+      FlowerCol := ICQ_YELLOW
+    else
+      FlowerCol := ICQ_RED;
+    DrawIcqFlower(C, ARect.Left + 16, (ARect.Top + ARect.Bottom) div 2, 8, FlowerCol, False);
+
+    C.Brush.Style := bsClear;
+    C.Font.Color := ICQ_TEXT_DARK;
+    C.Font.Style := [];
+    C.TextOut(ARect.Left + 30, ARect.Top + 6, E.Task.Title);
+
+    if E.Task.Status = 'concluida' then
+      Badge := 'concluída'
+    else if E.Task.Status = 'em_andamento' then
+      Badge := 'em andamento'
+    else
+      Badge := 'pendente';
+    C.Font.Color := ICQ_TEXT_MUTED;
+    C.Font.Size := 8;
+    C.TextOut(ARect.Right - C.TextWidth(Badge) - 8, ARect.Top + 7, Badge);
+    C.Font.Size := 9;
+    C.Brush.Style := bsSolid;
+    Exit;
+  end;
+
   if E.Kind = lekUser then
   begin
     if E.User.IsAI then
-      DrawIcqFlower(C, ARect.Left + 16, (ARect.Top + ARect.Bottom) div 2, 8, $00C84898, True)
+      DrawIcqFlower(C, ARect.Left + 16 + IndentPx, (ARect.Top + ARect.Bottom) div 2, 8, $00C84898, True)
     else
-      DrawIcqFlower(C, ARect.Left + 16, (ARect.Top + ARect.Bottom) div 2, 8, ICQ_GREEN, False);
+      DrawIcqFlower(C, ARect.Left + 16 + IndentPx, (ARect.Top + ARect.Bottom) div 2, 8, ICQ_GREEN, False);
     C.Brush.Style := bsClear;
     if E.User.IsAI then
     begin
       C.Font.Color := $00902070;
       C.Font.Style := [fsBold];
-      C.TextOut(ARect.Left + 30, ARect.Top + 6, E.User.Name + ' [IA]');
+      C.TextOut(ARect.Left + 30 + IndentPx, ARect.Top + 6, E.User.Name + ' [IA]');
     end
     else
     begin
       C.Font.Color := ICQ_TEXT_DARK;
       C.Font.Style := [];
-      C.TextOut(ARect.Left + 30, ARect.Top + 6, E.User.Name);
+      C.TextOut(ARect.Left + 30 + IndentPx, ARect.Top + 6, E.User.Name);
     end;
 
     if E.User.UnreadCount > 0 then
@@ -605,7 +841,22 @@ begin
   if FEntries[Idx].Kind = lekUser then
     MiUserChatClick(Sender)
   else if FEntries[Idx].Kind = lekRoom then
-    OpenSelectedRoom;
+    OpenSelectedRoom
+  else if FEntries[Idx].Kind = lekPortalHeader then
+  begin
+    if FEntries[Idx].PortalSlug <> '' then
+      OpenURL(ApiClient.BaseUrl + '/portal_view.php?site=' + FEntries[Idx].PortalSlug);
+  end
+  else if FEntries[Idx].Kind = lekPortalLink then
+  begin
+    if FEntries[Idx].PortalSlug <> '' then
+      OpenURL(ApiClient.BaseUrl + '/portal_view.php?site=' + FEntries[Idx].PortalSlug + '&p=' + FEntries[Idx].PortalPage);
+  end
+  else if FEntries[Idx].Kind = lekTask then
+  begin
+    if FEntries[Idx].Task.PortalSlug <> '' then
+      OpenURL(ApiClient.BaseUrl + '/portal_view.php?site=' + FEntries[Idx].Task.PortalSlug + '&p=tasks');
+  end;
 end;
 
 procedure TFormMain.LstRoomsMouseDown(Sender: TObject; Button: TMouseButton;
@@ -617,7 +868,8 @@ begin
   if Button = mbRight then
   begin
     Idx := LstRooms.ItemAtPos(Point(X, Y), True);
-    if (Idx >= 0) and (Idx < Length(FEntries)) and (FEntries[Idx].Kind <> lekGroupHeader) then
+    if (Idx >= 0) and (Idx < Length(FEntries)) and
+       (FEntries[Idx].Kind in [lekRoom, lekUser]) then
     begin
       LstRooms.ItemIndex := Idx;
       IsRoom := FEntries[Idx].Kind = lekRoom;
@@ -625,6 +877,8 @@ begin
       MiRoomOpen.Visible := IsRoom;
       MiRoomSep.Visible := IsRoom;
       MiRoomDelete.Visible := IsRoom;
+      MiUserVideoCall.Visible := IsUser and (not FEntries[Idx].User.IsAI);
+      MiUserAudioCall.Visible := IsUser and (not FEntries[Idx].User.IsAI);
       MiUserChat.Visible := IsUser;
       MiUserClear.Visible := IsUser;
     end;
@@ -654,6 +908,102 @@ begin
     ShowMessage(ErrMsg);
 end;
 
+procedure TFormMain.StartUserCall(AVideoCall: Boolean);
+var
+  Idx: Integer;
+begin
+  Idx := LstRooms.ItemIndex;
+  if (Idx < 0) or (Idx >= Length(FEntries)) then
+    Exit;
+  if FEntries[Idx].Kind <> lekUser then
+    Exit;
+
+  StartCallWithPeer(FEntries[Idx].User, AVideoCall);
+end;
+
+procedure TFormMain.StartCallWithPeer(const APeer: TUserContact; AVideoCall: Boolean);
+var
+  I, RoomId: Integer;
+  CallTitle, ErrMsg, TargetExt: string;
+  MeetingForm: TFormMeetingView;
+begin
+  if APeer.IsAI then
+    Exit;
+
+  if (not AVideoCall) and (FSip <> nil) and FSip.Registered then
+  begin
+    TargetExt := Trim(APeer.Ramal);
+    if TargetExt = '' then
+      TargetExt := IntToStr(APeer.Id);
+    if FSip.CallExtension(TargetExt, ErrMsg) then
+    begin
+      LblFooterStatus.Caption := 'SIP: chamando ' + APeer.Name + ' (' + TargetExt + ')...';
+      Exit;
+    end;
+  end;
+  if AVideoCall then
+    CallTitle := 'Videochamada · ' + APeer.Name
+  else
+    CallTitle := 'Chamada de Áudio · ' + APeer.Name;
+
+  if not ApiClient.CreateRoom(CallTitle, 'Chamada iniciada pelo Desktop', '', ErrMsg) then
+  begin
+    ShowMessage('Erro ao iniciar chamada: ' + ErrMsg);
+    Exit;
+  end;
+
+  RoomId := 0;
+  if ApiClient.FetchRooms('mine', ErrMsg) then
+  begin
+    for I := 0 to High(ApiClient.Rooms) do
+    begin
+      if ApiClient.Rooms[I].Name = CallTitle then
+      begin
+        RoomId := ApiClient.Rooms[I].Id;
+        Break;
+      end;
+    end;
+    if (RoomId = 0) and (Length(ApiClient.Rooms) > 0) then
+      RoomId := ApiClient.Rooms[0].Id;
+  end;
+
+  if RoomId <= 0 then
+  begin
+    ShowMessage('Não foi possível localizar a sala criada para a chamada.');
+    Exit;
+  end;
+
+  ApiClient.RoomAction(RoomId, 'open', ErrMsg);
+  if AVideoCall then
+    ApiClient.SendDirectMessage(APeer.Id, '📹 Videochamada iniciada na sala "' + CallTitle + '".', ErrMsg)
+  else
+    ApiClient.SendDirectMessage(APeer.Id, '📞 Chamada de áudio iniciada na sala "' + CallTitle + '".', ErrMsg);
+
+  MeetingForm := TFormMeetingView.Create(Self);
+  try
+    MeetingForm.LoadRoom(RoomId, AVideoCall, True);
+    MeetingForm.ShowModal;
+  finally
+    MeetingForm.Free;
+  end;
+  LoadRoomsFromServer;
+end;
+
+procedure TFormMain.OnSipStatus(const AStatusText: string);
+begin
+  LblFooterStatus.Caption := AStatusText;
+end;
+
+procedure TFormMain.MiUserVideoCallClick(Sender: TObject);
+begin
+  StartUserCall(True);
+end;
+
+procedure TFormMain.MiUserAudioCallClick(Sender: TObject);
+begin
+  StartUserCall(False);
+end;
+
 procedure TFormMain.MiUserChatClick(Sender: TObject);
 var
   Idx: Integer;
@@ -668,6 +1018,7 @@ begin
   ChatForm := TFormDirectChat.Create(Self);
   try
     ChatForm.SetPeer(FEntries[Idx].User);
+    ChatForm.OnCallRequested := @StartCallWithPeer;
     ChatForm.ShowModal;
   finally
     ChatForm.Free;

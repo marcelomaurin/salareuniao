@@ -8,7 +8,15 @@ $password=(string)($in['password']??'');
 $name=trim((string)($in['client_name']??'Desktop'));
 if($name==='')$name='Desktop';
 
-$q=$pdo->prepare('SELECT id,name,email,password_hash,role,active FROM users WHERE email=? AND active=1 LIMIT 1');
+try {
+    if (db_is_pgsql($pdo)) {
+        $pdo->exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password SMALLINT NOT NULL DEFAULT 0');
+    } else {
+        try { $pdo->exec('ALTER TABLE users ADD COLUMN must_change_password TINYINT(1) NOT NULL DEFAULT 0'); } catch (Throwable $e) {}
+    }
+} catch (Throwable $e) {}
+
+$q=$pdo->prepare('SELECT id,name,email,password_hash,role,active,must_change_password FROM users WHERE email=? AND active=1 LIMIT 1');
 $q->execute([$email]);$u=$q->fetch();
 if(!$u||!password_verify($password,$u['password_hash'])){
     usleep(250000);
@@ -36,5 +44,6 @@ api_json([
         'name'=>$u['name'],
         'email'=>$u['email'],
         'role'=>$u['role'],
+        'must_change_password'=>!empty($u['must_change_password']),
     ],
 ]);

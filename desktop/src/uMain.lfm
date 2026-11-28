@@ -224,12 +224,20 @@ object FormMain: TFormMain
         OnClick = MiBuscarRedeClick
       end
     end
+    object MiConfigMedia: TMenuItem
+      Caption = 'Configurar Câmera e Mic...'
+      OnClick = MiConfigMediaClick
+    end
     object MiSobre: TMenuItem
       Caption = 'Sobre'
       OnClick = MiSobreClick
     end
     object MiSep2: TMenuItem
       Caption = '-'
+    end
+    object MiLogout: TMenuItem
+      Caption = 'Logout'
+      OnClick = BtnLogoutClick
     end
     object MiSair: TMenuItem
       Caption = 'Sair'
@@ -258,8 +266,18 @@ object FormMain: TFormMain
       Caption = 'Excluir Sala'
       OnClick = MiRoomDeleteClick
     end
+    object MiUserVideoCall: TMenuItem
+      Caption = 'Video Chamada'
+      Visible = False
+      OnClick = MiUserVideoCallClick
+    end
+    object MiUserAudioCall: TMenuItem
+      Caption = 'Ligação tel.'
+      Visible = False
+      OnClick = MiUserAudioCallClick
+    end
     object MiUserChat: TMenuItem
-      Caption = 'Conversar por Texto'
+      Caption = 'Chat'
       Visible = False
       OnClick = MiUserChatClick
     end

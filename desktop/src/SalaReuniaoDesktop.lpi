@@ -33,6 +33,9 @@
     </RunParams>
     <RequiredPackages>
       <Item>
+        <PackageName Value="openai_sip"/>
+      </Item>
+      <Item>
         <PackageName Value="openai_core"/>
       </Item>
       <Item>

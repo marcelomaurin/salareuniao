@@ -132,8 +132,16 @@ function portal_schema_sql(string $driver): array {
             portal_id {$ref} NOT NULL,
             name VARCHAR(80) NOT NULL,
             description VARCHAR(255) NULL,
+            is_general SMALLINT NOT NULL DEFAULT 1,
+            created_by {$ref} NULL,
             created_at {$ts},
             FOREIGN KEY (portal_id) REFERENCES portals(id) ON DELETE CASCADE
+        ){$end}",
+        "CREATE TABLE IF NOT EXISTS portal_channel_members (
+            channel_id {$ref} NOT NULL,
+            user_id {$ref} NOT NULL,
+            PRIMARY KEY (channel_id, user_id),
+            FOREIGN KEY (channel_id) REFERENCES portal_channels(id) ON DELETE CASCADE
         ){$end}",
         "CREATE TABLE IF NOT EXISTS portal_messages (
             id {$id},
@@ -152,6 +160,78 @@ function portal_schema_sql(string $driver): array {
             PRIMARY KEY (portal_id, room_id),
             FOREIGN KEY (portal_id) REFERENCES portals(id) ON DELETE CASCADE
         ){$end}",
+        "CREATE TABLE IF NOT EXISTS portal_lists (
+            id {$id},
+            portal_id {$ref} NOT NULL,
+            name VARCHAR(160) NOT NULL,
+            description VARCHAR(255) NULL,
+            columns_json TEXT NOT NULL,
+            created_by {$ref} NULL,
+            created_at {$ts},
+            updated_at {$tsn},
+            FOREIGN KEY (portal_id) REFERENCES portals(id) ON DELETE CASCADE
+        ){$end}",
+        "CREATE TABLE IF NOT EXISTS portal_list_items (
+            id {$id},
+            list_id {$ref} NOT NULL,
+            data_json " . ($pg ? 'TEXT' : 'LONGTEXT') . " NOT NULL,
+            created_by {$ref} NULL,
+            updated_by {$ref} NULL,
+            created_at {$ts},
+            updated_at {$tsn},
+            FOREIGN KEY (list_id) REFERENCES portal_lists(id) ON DELETE CASCADE
+        ){$end}",
+        "CREATE TABLE IF NOT EXISTS portal_workflows (
+            id {$id},
+            portal_id {$ref} NOT NULL,
+            name VARCHAR(160) NOT NULL,
+            trigger_type VARCHAR(40) NOT NULL DEFAULT 'manual',
+            trigger_list_id {$ref} NULL,
+            action_type VARCHAR(40) NOT NULL DEFAULT 'send_email_group',
+            action_config_json TEXT NOT NULL,
+            active SMALLINT NOT NULL DEFAULT 1,
+            last_run_at {$tsn},
+            created_by {$ref} NULL,
+            created_at {$ts},
+            FOREIGN KEY (portal_id) REFERENCES portals(id) ON DELETE CASCADE
+        ){$end}",
+        "CREATE TABLE IF NOT EXISTS portal_workflow_logs (
+            id {$id},
+            workflow_id {$ref} NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'ok',
+            summary VARCHAR(500) NULL,
+            executed_by {$ref} NULL,
+            created_at {$ts},
+            FOREIGN KEY (workflow_id) REFERENCES portal_workflows(id) ON DELETE CASCADE
+        ){$end}",
+        "CREATE TABLE IF NOT EXISTS portal_tasks (
+            id {$id},
+            portal_id {$ref} NOT NULL,
+            title VARCHAR(200) NOT NULL,
+            description TEXT NULL,
+            assigned_to {$ref} NULL,
+            workflow_id {$ref} NULL,
+            depends_on_task_id {$ref} NULL,
+            is_planned SMALLINT NOT NULL DEFAULT 1,
+            priority VARCHAR(20) NOT NULL DEFAULT 'media',
+            status VARCHAR(20) NOT NULL DEFAULT 'pendente',
+            progress SMALLINT NOT NULL DEFAULT 0,
+            start_date VARCHAR(20) NULL,
+            due_date VARCHAR(20) NULL,
+            estimated_hours DECIMAL(8,2) NOT NULL DEFAULT 0,
+            estimated_cost DECIMAL(10,2) NOT NULL DEFAULT 0,
+            created_by {$ref} NULL,
+            created_at {$ts},
+            updated_at {$tsn},
+            FOREIGN KEY (portal_id) REFERENCES portals(id) ON DELETE CASCADE
+        ){$end}",
+        "CREATE TABLE IF NOT EXISTS portal_task_documents (
+            task_id {$ref} NOT NULL,
+            document_id {$ref} NOT NULL,
+            created_at {$ts},
+            PRIMARY KEY (task_id, document_id),
+            FOREIGN KEY (task_id) REFERENCES portal_tasks(id) ON DELETE CASCADE
+        ){$end}",
     ];
     $indexes = [
         'CREATE INDEX idx_portal_members_user ON portal_members (user_id)',
@@ -162,6 +242,11 @@ function portal_schema_sql(string $driver): array {
         'CREATE INDEX idx_portal_channels_portal ON portal_channels (portal_id)',
         'CREATE INDEX idx_portal_messages_channel ON portal_messages (channel_id, id)',
         'CREATE INDEX idx_portal_rooms_room ON portal_rooms (room_id)',
+        'CREATE INDEX idx_portal_lists_portal ON portal_lists (portal_id)',
+        'CREATE INDEX idx_portal_list_items_list ON portal_list_items (list_id)',
+        'CREATE INDEX idx_portal_workflows_portal ON portal_workflows (portal_id, active)',
+        'CREATE INDEX idx_portal_workflow_logs_wf ON portal_workflow_logs (workflow_id, id)',
+        'CREATE INDEX idx_portal_tasks_portal ON portal_tasks (portal_id, status)',
     ];
     return [$tables, $indexes];
 }
@@ -172,7 +257,7 @@ function portal_ensure_schema(PDO $pdo): void {
     if ($done) return;
     $done = true;
     try {
-        $pdo->query('SELECT 1 FROM portal_rooms WHERE 1 = 0');
+        $pdo->query('SELECT 1 FROM portal_channel_members WHERE 1 = 0');
         return; // já existe
     } catch (Throwable $e) {}
     [$tables, $indexes] = portal_schema_sql(db_driver($pdo));
@@ -181,6 +266,38 @@ function portal_ensure_schema(PDO $pdo): void {
     }
     foreach ($indexes as $sql) {
         try { $pdo->exec($sql); } catch (Throwable $e) {}
+    }
+    try {
+        $pdo->query('SELECT is_general FROM portal_channels WHERE 1 = 0');
+    } catch (Throwable $e) {
+        $refType = db_driver($pdo) === 'pgsql' ? 'BIGINT NULL' : 'BIGINT UNSIGNED NULL';
+        try { $pdo->exec("ALTER TABLE portal_channels ADD COLUMN is_general SMALLINT NOT NULL DEFAULT 1"); } catch (Throwable $e2) {}
+        try { $pdo->exec("ALTER TABLE portal_channels ADD COLUMN created_by {$refType}"); } catch (Throwable $e2) {}
+    }
+    try {
+        $pdo->query('SELECT workflow_id FROM portal_tasks WHERE 1 = 0');
+    } catch (Throwable $e) {
+        $colType = db_driver($pdo) === 'pgsql' ? 'BIGINT NULL' : 'BIGINT UNSIGNED NULL';
+        try { $pdo->exec("ALTER TABLE portal_tasks ADD COLUMN workflow_id {$colType}"); } catch (Throwable $e2) {}
+    }
+    try {
+        $pdo->query('SELECT is_planned FROM portal_tasks WHERE 1 = 0');
+    } catch (Throwable $e) {
+        try { $pdo->exec("ALTER TABLE portal_tasks ADD COLUMN is_planned SMALLINT NOT NULL DEFAULT 1"); } catch (Throwable $e2) {}
+    }
+    $extraCols = [
+        'depends_on_task_id' => (db_driver($pdo) === 'pgsql' ? 'BIGINT NULL' : 'BIGINT UNSIGNED NULL'),
+        'progress'           => 'SMALLINT NOT NULL DEFAULT 0',
+        'start_date'         => 'VARCHAR(20) NULL',
+        'estimated_hours'    => 'DECIMAL(8,2) NOT NULL DEFAULT 0',
+        'estimated_cost'     => 'DECIMAL(10,2) NOT NULL DEFAULT 0',
+    ];
+    foreach ($extraCols as $col => $def) {
+        try {
+            $pdo->query("SELECT {$col} FROM portal_tasks WHERE 1 = 0");
+        } catch (Throwable $e) {
+            try { $pdo->exec("ALTER TABLE portal_tasks ADD COLUMN {$col} {$def}"); } catch (Throwable $e2) {}
+        }
     }
 }
 
@@ -270,6 +387,18 @@ function portal_can_edit(?string $role): bool {
 
 function portal_can_manage(?string $role): bool {
     return $role === 'owner';
+}
+
+function portal_user_can_access_channel(PDO $pdo, array $channel, int $userId): bool {
+    if (!isset($channel['is_general']) || (int)$channel['is_general'] === 1) {
+        return true;
+    }
+    if ((int)($channel['created_by'] ?? 0) === $userId) {
+        return true;
+    }
+    $st = $pdo->prepare('SELECT 1 FROM portal_channel_members WHERE channel_id = ? AND user_id = ?');
+    $st->execute([(int)$channel['id'], $userId]);
+    return (bool)$st->fetchColumn();
 }
 
 /** Sites que o usuário pode ver (admin vê todos). */
@@ -432,13 +561,16 @@ function portal_room_token_for_user(PDO $pdo, array $user, int $roomId): string 
 
 function portal_nav_items(): array {
     return [
-        'home'     => ['🏠', 'Início'],
-        'docs'     => ['📁', 'Documentos'],
-        'news'     => ['📰', 'Notícias'],
-        'chat'     => ['💬', 'Conversas'],
-        'rooms'    => ['🎥', 'Conferências'],
-        'members'  => ['👥', 'Membros'],
-        'settings' => ['⚙️', 'Configurações'],
+        'home'      => ['🏠', 'Início'],
+        'docs'      => ['📁', 'Documentos'],
+        'lists'     => ['📊', 'Listas'],
+        'tasks'     => ['✅', 'Tarefas'],
+        'workflows' => ['⚡', 'Workflows'],
+        'news'      => ['📰', 'Notícias'],
+        'chat'      => ['💬', 'Conversas'],
+        'rooms'     => ['🎥', 'Conferências'],
+        'members'   => ['👥', 'Membros'],
+        'settings'  => ['⚙️', 'Configurações'],
     ];
 }
 
@@ -469,21 +601,7 @@ function portal_layout_start(string $title, array $user, ?array $portal = null, 
         <?= site_logo_html() ?>
         <div class="sr-brand-title"><?= e(site_brand()) ?> <span style="font-weight: 400; color: var(--primary);">Portal</span></div>
       </div>
-      <div class="sr-nav-links">
-        <a href="portal.php" class="sr-btn sr-btn-secondary sr-btn-sm">🏠 Sites</a>
-        <a href="index.php" class="sr-btn sr-btn-secondary sr-btn-sm">🎥 Central de Salas</a>
-        <?php if ($isAdmin && is_file(__DIR__ . '/admin_layout.php')): require_once __DIR__ . '/admin_layout.php'; ?>
-        <div class="sr-dropdown" id="adminDropdownContainer">
-          <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" onclick="event.stopPropagation(); this.parentNode.classList.toggle('active');">⚙️ Administração <span style="font-size: 0.72rem;">▼</span></button>
-          <div class="sr-dropdown-menu"><?php admin_layout_dropdown_items('portal.php'); ?></div>
-        </div>
-        <?php endif; ?>
-        <div class="sr-user-pill">
-          <div class="sr-user-avatar"><?= e(mb_strtoupper(mb_substr((string)$user['name'], 0, 1))) ?></div>
-          <span><?= e((string)$user['name']) ?></span>
-        </div>
-        <a href="logout.php" class="sr-btn sr-btn-danger sr-btn-sm">Sair</a>
-      </div>
+      <?php render_unified_nav($user, 'portal.php'); ?>
     </div>
   </header>
 <?php if ($portal): ?>

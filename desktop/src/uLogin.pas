@@ -34,6 +34,7 @@ type
   private
     procedure SetBusy(ABusy: Boolean);
   public
+    procedure SetInitialError(const AMsg: string);
   end;
 
 var
@@ -86,7 +87,7 @@ end;
 
 procedure TFormLogin.BtnLoginClick(Sender: TObject);
 var
-  ErrMsg: string;
+  ErrMsg, NewPwd, ConfirmPwd, SavedPwd: string;
 begin
   LblFeedback.Font.Color := ICQ_TEXT_BLUE;
   LblFeedback.Caption := 'Autenticando no servidor...';
@@ -95,12 +96,52 @@ begin
   try
     if ApiClient.Login(EdtServer.Text, EdtEmail.Text, EdtPassword.Text, ErrMsg) then
     begin
+      SavedPwd := EdtPassword.Text;
+      if ApiClient.CurrentUser.MustChangePassword then
+      begin
+        SetBusy(False);
+        while True do
+        begin
+          NewPwd := '';
+          ConfirmPwd := '';
+          if not InputQuery('Alteração Obrigatória de Senha',
+            'Você precisa definir uma nova senha (mínimo 8 caracteres):', NewPwd) then
+          begin
+            ApiClient.Logout;
+            LblFeedback.Font.Color := ICQ_RED;
+            LblFeedback.Caption := 'Alteração de senha obrigatória para continuar.';
+            Exit;
+          end;
+          if Length(NewPwd) < 8 then
+          begin
+            ShowMessage('A nova senha deve ter no mínimo 8 caracteres.');
+            Continue;
+          end;
+          if not InputQuery('Confirmar Nova Senha', 'Digite novamente a nova senha:', ConfirmPwd) then
+            Continue;
+          if NewPwd <> ConfirmPwd then
+          begin
+            ShowMessage('As senhas não conferem.');
+            Continue;
+          end;
+          if ApiClient.ChangePassword(NewPwd, ErrMsg) then
+          begin
+            SavedPwd := NewPwd;
+            EdtPassword.Text := NewPwd;
+            ShowMessage('Senha alterada com sucesso!');
+            Break;
+          end
+          else
+            ShowMessage('Erro ao alterar senha: ' + ErrMsg);
+        end;
+      end;
+
       if FSetMain <> nil then
       begin
         FSetMain.ServerUrl := Trim(EdtServer.Text);
         FSetMain.RememberLogin := ChkRemember.Checked;
         FSetMain.Email := Trim(EdtEmail.Text);
-        FSetMain.Password := EdtPassword.Text;
+        FSetMain.Password := SavedPwd;
         FSetMain.SalvaContexto;
       end;
       ModalResult := mrOk;
@@ -131,6 +172,15 @@ end;
 procedure TFormLogin.BtnCancelClick(Sender: TObject);
 begin
   ModalResult := mrCancel;
+end;
+
+procedure TFormLogin.SetInitialError(const AMsg: string);
+begin
+  if Trim(AMsg) <> '' then
+  begin
+    LblFeedback.Font.Color := ICQ_RED;
+    LblFeedback.Caption := AMsg;
+  end;
 end;
 
 end.

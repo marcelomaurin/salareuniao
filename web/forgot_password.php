@@ -17,10 +17,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $st->execute([$email]);
         $u = $st->fetch();
         if ($u) {
+            try {
+                if (db_is_pgsql($pdo)) {
+                    $pdo->exec("CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                        id BIGSERIAL PRIMARY KEY,
+                        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        token_hash CHAR(64) NOT NULL UNIQUE,
+                        expires_at TIMESTAMP NOT NULL,
+                        used_at TIMESTAMP NULL,
+                        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )");
+                } else {
+                    $pdo->exec("CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                        user_id BIGINT UNSIGNED NOT NULL,
+                        token_hash CHAR(64) NOT NULL UNIQUE,
+                        expires_at DATETIME NOT NULL,
+                        used_at DATETIME NULL,
+                        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+                }
+            } catch (Throwable $e) {}
             $token = bin2hex(random_bytes(32));
+            $tokenHash = hash('sha256', $token);
             $ahead1h = db_ahead_expr($pdo, 1, 'HOUR');
-            $pdo->prepare("INSERT INTO password_resets(user_id, token, expires_at) VALUES (?, ?, $ahead1h)")->execute([$u['id'], $token]);
-            send_password_reset_mail($config, $u, $token);
+            $pdo->prepare("INSERT INTO password_reset_tokens(user_id, token_hash, expires_at) VALUES (?, ?, $ahead1h)")->execute([$u['id'], $tokenHash]);
+            try {
+                send_password_reset_mail($config, $u, $token);
+            } catch (Throwable $e) {
+                error_log('forgot_password mail error: ' . $e->getMessage());
+            }
             audit_log('auth.forgot_password', 'user', $u['id'], ['email' => $email]);
         }
         $msg = 'Se o e-mail estiver cadastrado em nosso sistema, as instruções para redefinição foram enviadas com sucesso.';

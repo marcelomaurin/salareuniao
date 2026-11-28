@@ -14,7 +14,7 @@ uses
   {$ENDIF}
   Interfaces, // this includes the LCL widgetset
   Forms, Controls, SysUtils,
-  setmain, uIcqTheme, uApiClient, uSplash, uLogin, uMain, uAIAssistant;
+  uAppLog, setmain, uIcqTheme, uApiClient, uSplash, uLogin, uMain, uAIAssistant;
 
 {$R *.res}
 
@@ -23,6 +23,8 @@ var
   LoginForm: TFormLogin;
   MainForm: TFormMain;
   KeepRunning: Boolean;
+  AutoLoginAllowed: Boolean;
+  AutoLoginErr: string;
   {$IFDEF WINDOWS}
   MutexHandle: THandle;
   ExistingWnd: HWND;
@@ -51,52 +53,87 @@ begin
   Application.Title := 'Sala Reunião';
   Application.Scaled := True;
   Application.Initialize;
+  InstallExceptionHandler;
   if FileExists(ExtractFilePath(ParamStr(0)) + 'salareuniao.ico') then
-    Application.Icon.LoadFromFile(ExtractFilePath(ParamStr(0)) + 'salareuniao.ico');
-
-  FSetMain := TSetMain.Create;
-  ApiClient := TApiClient.Create;
-  try
-    // 1. Tela de Splash
-    Splash := TFormSplash.Create(nil);
+  begin
     try
-      Splash.ShowModal;
-    finally
-      Splash.Free;
+      Application.Icon.LoadFromFile(ExtractFilePath(ParamStr(0)) + 'salareuniao.ico');
+    except
+      on E: Exception do
+        LogException('Carregar icone', E, False);
     end;
-
-    // 2. Autenticação no servidor -> Tela Principal
-    KeepRunning := True;
-    while KeepRunning do
-    begin
-      LoginForm := TFormLogin.Create(nil);
-      try
-        if LoginForm.ShowModal <> mrOk then
-          Break;
-      finally
-        LoginForm.Free;
-      end;
-
-      if not ApiClient.IsAuthenticated then
-        Break;
-
-      MainForm := TFormMain.Create(nil);
-      try
-        MainForm.ShowModal;
-        KeepRunning := MainForm.LoggedOutByUser;
-      finally
-        MainForm.Free;
-      end;
-    end;
-  finally
-    FreeAndNil(ApiClient);
-    FreeAndNil(FSetMain);
-    {$IFDEF WINDOWS}
-    if MutexHandle <> 0 then
-    begin
-      ReleaseMutex(MutexHandle);
-      CloseHandle(MutexHandle);
-    end;
-    {$ENDIF}
   end;
+
+  try
+    FSetMain := TSetMain.Create;
+    ApiClient := TApiClient.Create;
+    try
+      // 1. Tela de Splash
+      Splash := TFormSplash.Create(nil);
+      try
+        Splash.ShowModal;
+      finally
+        Splash.Free;
+      end;
+
+      // 2. Autenticação no servidor -> Tela Principal
+      KeepRunning := True;
+      AutoLoginAllowed := True;
+      while KeepRunning do
+      begin
+        AutoLoginErr := '';
+        if AutoLoginAllowed and
+           (FSetMain <> nil) and
+           FSetMain.RememberLogin and
+           (Trim(FSetMain.ServerUrl) <> '') and
+           (Trim(FSetMain.Email) <> '') and
+           (FSetMain.Password <> '') then
+        begin
+          if not ApiClient.Login(FSetMain.ServerUrl, FSetMain.Email, FSetMain.Password, AutoLoginErr) then
+          begin
+            if AutoLoginErr <> '' then
+              LogError('AutoLogin', AutoLoginErr);
+          end;
+        end;
+
+        if not ApiClient.IsAuthenticated then
+        begin
+          LoginForm := TFormLogin.Create(nil);
+          try
+            if AutoLoginErr <> '' then
+              LoginForm.SetInitialError(AutoLoginErr);
+            if LoginForm.ShowModal <> mrOk then
+              Break;
+          finally
+            LoginForm.Free;
+          end;
+        end;
+
+        if not ApiClient.IsAuthenticated then
+          Break;
+
+        MainForm := TFormMain.Create(nil);
+        try
+          MainForm.ShowModal;
+          KeepRunning := MainForm.LoggedOutByUser;
+          AutoLoginAllowed := False;
+        finally
+          MainForm.Free;
+        end;
+      end;
+    finally
+      FreeAndNil(ApiClient);
+      FreeAndNil(FSetMain);
+    end;
+  except
+    on E: Exception do
+      LogException('Inicializacao', E, True);
+  end;
+  {$IFDEF WINDOWS}
+  if MutexHandle <> 0 then
+  begin
+    ReleaseMutex(MutexHandle);
+    CloseHandle(MutexHandle);
+  end;
+  {$ENDIF}
 end.

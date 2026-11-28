@@ -31,10 +31,14 @@ $portal = portal_find($pdo, (string)($_GET['site'] ?? ''));
 $role = $portal ? portal_role($pdo, $user, $portal) : null;
 if (!$portal || $role === null) portal_chat_out(403, ['error' => 'Sem acesso a este site.']);
 
-$st = $pdo->prepare('SELECT id FROM portal_channels WHERE id = ? AND portal_id = ?');
+$st = $pdo->prepare('SELECT * FROM portal_channels WHERE id = ? AND portal_id = ?');
 $st->execute([(int)($_GET['channel'] ?? 0), (int)$portal['id']]);
-$channelId = (int)$st->fetchColumn();
-if (!$channelId) portal_chat_out(404, ['error' => 'Canal não encontrado.']);
+$channel = $st->fetch();
+if (!$channel) portal_chat_out(404, ['error' => 'Canal não encontrado.']);
+if (!portal_user_can_access_channel($pdo, $channel, (int)$user['id'])) {
+    portal_chat_out(403, ['error' => 'Você não participa desta conversa específica.']);
+}
+$channelId = (int)$channel['id'];
 
 $fmt = static function (array $m): array {
     return [

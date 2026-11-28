@@ -72,7 +72,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $tipo === 'doctor' && $action === '
         'api_key' => trim((string)($_POST['doctor_api_key'] ?? '')) !== '' ? trim((string)($_POST['doctor_api_key'] ?? '')) : (string)$doctorCfg['api_key'],
         'temperature' => max(0.0, min(2.0, (float)($_POST['doctor_temperature'] ?? 0.7))),
         'max_tokens' => max(64, min(32768, (int)($_POST['doctor_max_tokens'] ?? 1024))),
-        'timeout' => max(5, min(1800, (int)($_POST['doctor_timeout'] ?? 60))),
+        'timeout' => max(5, min(1800, (int)($_POST['doctor_timeout'] ?? 300))),
         'system_prompt' => trim((string)($_POST['doctor_system_prompt'] ?? '')),
     ];
     $uid = (int)$admin['id'];

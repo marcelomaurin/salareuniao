@@ -29,7 +29,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         session_regenerate_id(true);
         $_SESSION['user_id'] = $u['id'];
         audit_log('auth.login', 'user', $u['id'], ['email' => $u['email']]);
-        
+        if (!empty($u['must_change_password'])) {
+            header('Location: change_password.php');
+            exit;
+        }
         $target = ($redirect !== '') ? $redirect : 'index.php';
         header('Location: ' . $target);
         exit;

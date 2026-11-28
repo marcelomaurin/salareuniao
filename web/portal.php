@@ -28,9 +28,23 @@ if ($canCreate && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? 
 }
 
 $sites = portal_list_for_user($pdo, $user);
+$membersByPortal = [];
+try {
+    $stPm = $pdo->query("SELECT m.portal_id, u.name, u.email FROM portal_members m JOIN users u ON u.id = m.user_id WHERE u.active = 1 ORDER BY u.name");
+    foreach ($stPm->fetchAll() as $pm) {
+        $pid = (int)$pm['portal_id'];
+        $membersByPortal[$pid]['names'][] = (string)$pm['name'];
+        $membersByPortal[$pid]['search'] = ($membersByPortal[$pid]['search'] ?? '') . ' ' . $pm['name'] . ' ' . $pm['email'];
+    }
+} catch (Throwable $e) {}
+
 $q = trim((string)($_GET['q'] ?? ''));
 if ($q !== '') {
-    $sites = array_values(array_filter($sites, static fn($s) => mb_stripos($s['name'] . ' ' . $s['description'], $q) !== false));
+    $sites = array_values(array_filter($sites, static function ($s) use ($q, $membersByPortal): bool {
+        $pid = (int)$s['id'];
+        $hay = $s['name'] . ' ' . ($s['description'] ?? '') . ' ' . ($membersByPortal[$pid]['search'] ?? '');
+        return mb_stripos($hay, $q) !== false;
+    }));
 }
 
 portal_layout_start('Sites', $user);
@@ -41,7 +55,7 @@ portal_layout_start('Sites', $user);
     <p class="pt-muted">Espaços de trabalho com documentos, notícias, conversas e conferências.</p>
   </div>
   <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-    <form method="get" class="pt-search"><input class="sr-input" type="search" name="q" value="<?= e($q) ?>" placeholder="Buscar site…"></form>
+    <form method="get" class="pt-search"><input class="sr-input" id="portalSearchInput" type="search" name="q" value="<?= e($q) ?>" placeholder="Buscar por nome ou participante…" oninput="filterPortalsLive(this.value)"></form>
     <?php if ($canCreate): ?>
     <button type="button" class="sr-btn sr-btn-primary" onclick="document.getElementById('newSite').showModal()">+ Criar site</button>
     <a href="admin_portals.php" class="sr-btn sr-btn-secondary">⚙️ Gerenciar portais</a>
@@ -62,10 +76,14 @@ portal_layout_start('Sites', $user);
     <?php endif; ?>
   </div>
 <?php else: ?>
-  <div class="pt-site-grid">
+  <div style="max-height: calc(100vh - 200px); overflow-y: auto; padding-right: 6px;">
+  <div class="pt-site-grid" id="portalSiteGrid">
     <?php foreach ($sites as $s):
-        $c = preg_match('/^#[0-9a-fA-F]{6}$/', (string)$s['color']) ? $s['color'] : '#00d2ff'; ?>
-      <a class="pt-site-card" href="portal_view.php?site=<?= e(rawurlencode($s['slug'])) ?>" style="--site-color: <?= e($c) ?>;">
+        $pid = (int)$s['id'];
+        $c = preg_match('/^#[0-9a-fA-F]{6}$/', (string)$s['color']) ? $s['color'] : '#00d2ff';
+        $searchBlob = mb_strtolower($s['name'] . ' ' . ($s['description'] ?? '') . ' ' . ($membersByPortal[$pid]['search'] ?? ''));
+    ?>
+      <a class="pt-site-card" data-search="<?= e($searchBlob) ?>" href="portal_view.php?site=<?= e(rawurlencode($s['slug'])) ?>" style="--site-color: <?= e($c) ?>;">
         <div class="pt-site-card-band"></div>
         <div class="pt-site-card-body">
           <div class="pt-site-logo pt-site-logo-sm"><?= e(mb_strtoupper(mb_substr((string)$s['name'], 0, 1))) ?></div>
@@ -80,6 +98,15 @@ portal_layout_start('Sites', $user);
       </a>
     <?php endforeach; ?>
   </div>
+  </div>
+  <script>
+  function filterPortalsLive(val) {
+    var q = (val || '').toLowerCase().trim();
+    document.querySelectorAll('#portalSiteGrid .pt-site-card').forEach(function (card) {
+      card.style.display = (!q || card.dataset.search.indexOf(q) >= 0) ? '' : 'none';
+    });
+  }
+  </script>
 <?php endif; ?>
 
 <dialog id="newSite" class="pt-dialog">

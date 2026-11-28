@@ -8,6 +8,8 @@ declare(strict_types=1);
 
 require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/portal.php';
+require __DIR__ . '/lib/portal_extensions.php';
+require __DIR__ . '/lib/portal_task_charts.php';
 header('Cache-Control: no-store');
 
 $user = require_login();
@@ -67,6 +69,35 @@ $isLinkedRoom = static function (int $roomId) use ($pdo, $pid): bool {
     $st->execute([$pid, $roomId]);
     return (bool)$st->fetchColumn();
 };
+$getList = static function (int $id) use ($pdo, $pid): ?array {
+    $st = $pdo->prepare('SELECT * FROM portal_lists WHERE id = ? AND portal_id = ?');
+    $st->execute([$id, $pid]);
+    return $st->fetch() ?: null;
+};
+$getTask = static function (int $id) use ($pdo, $pid): ?array {
+    $st = $pdo->prepare('SELECT * FROM portal_tasks WHERE id = ? AND portal_id = ?');
+    $st->execute([$id, $pid]);
+    return $st->fetch() ?: null;
+};
+$getWorkflow = static function (int $id) use ($pdo, $pid): ?array {
+    $st = $pdo->prepare('SELECT * FROM portal_workflows WHERE id = ? AND portal_id = ?');
+    $st->execute([$id, $pid]);
+    return $st->fetch() ?: null;
+};
+
+/* ---------------- exportação direta (CSV / XLSX) ---------------- */
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && $page === 'lists' && isset($_GET['export'])) {
+    $expList = $getList((int)($_GET['list'] ?? 0));
+    if ($expList) {
+        $stIt = $pdo->prepare('SELECT * FROM portal_list_items WHERE list_id = ? ORDER BY id ASC');
+        $stIt->execute([$expList['id']]);
+        $expItems = $stIt->fetchAll();
+        if ($_GET['export'] === 'xlsx') {
+            portal_export_list_xlsx($expList, $expItems);
+        }
+        portal_export_list_csv($expList, $expItems);
+    }
+}
 $folderPath = static function (?int $folderId) use ($getFolder): array {
     $path = [];
     $guard = 0;
@@ -256,10 +287,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'create_channel':
                 $needEdit();
                 $name = portal_clean_name((string)($_POST['name'] ?? ''), 80);
-                if ($name === '') portal_redirect($back, '', 'Informe o nome do canal.');
-                $pdo->prepare('INSERT INTO portal_channels (portal_id, name, description) VALUES (?, ?, ?)')
-                    ->execute([$pid, $name, mb_substr(trim((string)($_POST['description'] ?? '')), 0, 255)]);
-                portal_redirect($url('chat', ['channel' => portal_last_id($pdo, 'portal_channels')]), 'Canal criado.');
+                if ($name === '') portal_redirect($back, '', 'Informe o nome da conversa/canal.');
+                $isGeneral = (($_POST['scope'] ?? 'general') === 'specific') ? 0 : 1;
+                $memberIds = array_values(array_unique(array_filter(array_map('intval', (array)($_POST['member_ids'] ?? [])), static fn($id) => $id > 0)));
+                if ($isGeneral === 0 && !$memberIds) {
+                    portal_redirect($back, '', 'Selecione ao menos uma pessoa do grupo para a conversa específica.');
+                }
+                $pdo->prepare('INSERT INTO portal_channels (portal_id, name, description, is_general, created_by) VALUES (?, ?, ?, ?, ?)')
+                    ->execute([$pid, $name, mb_substr(trim((string)($_POST['description'] ?? '')), 0, 255), $isGeneral, $user['id']]);
+                $newChId = portal_last_id($pdo, 'portal_channels');
+                if ($isGeneral === 0) {
+                    $memberIds[] = (int)$user['id'];
+                    $memberIds = array_values(array_unique($memberIds));
+                    $stChM = $pdo->prepare('INSERT INTO portal_channel_members (channel_id, user_id) VALUES (?, ?)');
+                    foreach ($memberIds as $mid) {
+                        $stChM->execute([$newChId, $mid]);
+                    }
+                }
+                portal_redirect($url('chat', ['channel' => $newChId]), $isGeneral ? 'Canal geral criado.' : 'Conversa específica criada.');
 
             case 'delete_channel':
                 $needManage();
@@ -274,7 +319,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'send_message': // envio sem JavaScript
                 $ch = $getChannel((int)($_POST['channel'] ?? 0));
                 $msg = trim((string)($_POST['message'] ?? ''));
-                if ($ch && $msg !== '') {
+                if ($ch && $msg !== '' && portal_user_can_access_channel($pdo, $ch, (int)$user['id'])) {
                     $pdo->prepare('INSERT INTO portal_messages (channel_id, user_id, display_name, message) VALUES (?, ?, ?, ?)')
                         ->execute([$ch['id'], $user['id'], $user['name'], mb_substr($msg, 0, 4000)]);
                 }
@@ -332,7 +377,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             /* ----- Membros ----- */
             case 'add_member':
-                $needManage();
+                if (!portal_is_sysadmin($user)) portal_redirect($back, '', 'Somente o administrador do sistema pode adicionar membros.');
                 $email = strtolower(trim((string)($_POST['email'] ?? '')));
                 if (preg_match('/<([^>]+)>/', $email, $m)) $email = strtolower(trim($m[1]));
                 $newRole = (string)($_POST['role'] ?? 'member');
@@ -350,7 +395,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'remove_member':
             case 'leave':
                 $targetId = $action === 'leave' ? (int)$user['id'] : (int)($_POST['user'] ?? 0);
-                if ($action !== 'leave') $needManage();
+                if ($action !== 'leave' && !portal_is_sysadmin($user)) {
+                    portal_redirect($back, '', 'Somente o administrador do sistema pode alterar ou remover membros.');
+                }
                 $st = $pdo->prepare('SELECT role FROM portal_members WHERE portal_id = ? AND user_id = ?');
                 $st->execute([$pid, $targetId]);
                 $current = $st->fetchColumn();
@@ -371,6 +418,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 audit_log('portal.member_remove', 'portal', $pid, ['user_id' => $targetId]);
                 if ($action === 'leave') portal_redirect('portal.php', 'Você saiu do site ' . $portal['name'] . '.');
                 portal_redirect($back, 'Membro removido.');
+
+            case 'call_member':
+                $targetId = (int)($_POST['target_user_id'] ?? 0);
+                $callType = ($_POST['call_type'] ?? 'video') === 'audio' ? 'audio' : 'video';
+                if ($targetId <= 0 || $targetId === (int)$user['id']) {
+                    portal_redirect($back, '', 'Membro inválido para chamada.');
+                }
+                $stTarget = $pdo->prepare('SELECT id, name, email FROM users WHERE id = ? AND active = 1 LIMIT 1');
+                $stTarget->execute([$targetId]);
+                $target = $stTarget->fetch();
+                if (!$target) portal_redirect($back, '', 'Usuário não encontrado.');
+
+                $roomTitle = ($callType === 'audio' ? 'Ligação tel. · ' : 'Video Chamada · ') . $target['name'];
+                $joinToken = bin2hex(random_bytes(32));
+                $pdo->prepare("INSERT INTO rooms (owner_user_id, name, description, status, starts_at, join_token) VALUES (?, ?, ?, 'open', NOW(), ?)")
+                    ->execute([$user['id'], mb_substr($roomTitle, 0, 160), 'Chamada iniciada pelo Portal ' . $portal['name'], $joinToken]);
+                $newRoomId = portal_last_id($pdo, 'rooms');
+
+                $hostToken = bin2hex(random_bytes(24));
+                $hostKey = bin2hex(random_bytes(32));
+                $pdo->prepare("INSERT INTO room_invites (room_id, email, display_name, token, participant_key, status, approved_at) VALUES (?, ?, ?, ?, ?, 'approved', NOW())")
+                    ->execute([$newRoomId, $user['email'], $user['name'], $hostToken, $hostKey]);
+
+                $guestToken = bin2hex(random_bytes(24));
+                $guestKey = bin2hex(random_bytes(32));
+                $pdo->prepare("INSERT INTO room_invites (room_id, email, display_name, token, participant_key, status, approved_at) VALUES (?, ?, ?, ?, ?, 'approved', NOW())")
+                    ->execute([$newRoomId, $target['email'], $target['name'], $guestToken, $guestKey]);
+
+                try {
+                    $dmText = ($callType === 'audio' ? '📞 Ligação telefônica iniciada: ' : '📹 Videochamada iniciada: ')
+                        . 'room.php?token=' . $guestToken . ($callType === 'audio' ? '&audio=1' : '');
+                    $pdo->prepare('INSERT INTO direct_messages (sender_id, recipient_id, message) VALUES (?, ?, ?)')
+                        ->execute([$user['id'], $targetId, $dmText]);
+                } catch (Throwable $e) {}
+
+                header('Location: room.php?token=' . urlencode($hostToken) . ($callType === 'audio' ? '&audio=1' : ''));
+                exit;
 
             /* ----- Configurações ----- */
             case 'save_settings':
@@ -398,6 +482,252 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->prepare('UPDATE portals SET active = 0, updated_at = NOW() WHERE id = ?')->execute([$pid]);
                 audit_log('portal.archive', 'portal', $pid, ['name' => $portal['name']]);
                 portal_redirect('portal.php', 'Site "' . $portal['name'] . '" arquivado.');
+
+            /* ----- Listas (Excel / Autogerenciadas) ----- */
+            case 'create_list':
+                $needEdit();
+                $name = portal_clean_name((string)($_POST['name'] ?? ''));
+                $colsRaw = trim((string)($_POST['columns'] ?? ''));
+                if ($name === '') portal_redirect($back, '', 'Informe o nome da lista.');
+                $cols = array_values(array_filter(array_map('trim', explode(',', $colsRaw)), static fn($c) => $c !== ''));
+                if (!$cols) $cols = ['Título', 'Descrição', 'Status'];
+                $pdo->prepare('INSERT INTO portal_lists (portal_id, name, description, columns_json, created_by) VALUES (?, ?, ?, ?, ?)')
+                    ->execute([$pid, $name, mb_substr(trim((string)($_POST['description'] ?? '')), 0, 255), json_encode($cols, JSON_UNESCAPED_UNICODE), $user['id']]);
+                portal_redirect($url('lists', ['list' => portal_last_id($pdo, 'portal_lists')]), 'Lista criada.');
+
+            case 'import_excel':
+                $needEdit();
+                $files = portal_uploaded_files('spreadsheet');
+                if (!$files || (int)($files[0]['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+                    portal_redirect($back, '', 'Selecione um arquivo Excel (.xlsx) ou CSV (.csv).');
+                }
+                $sheetFilter = trim((string)($_POST['sheet_name'] ?? ''));
+                $customName = portal_clean_name((string)($_POST['list_name'] ?? ''));
+                $sheets = portal_parse_spreadsheet((string)$files[0]['tmp_name'], (string)$files[0]['name'], $sheetFilter);
+                if (!$sheets) {
+                    portal_redirect($back, '', 'Nenhuma aba com dados encontrada na planilha.');
+                }
+                $createdIds = [];
+                $pdo->beginTransaction();
+                foreach ($sheets as $idx => $sh) {
+                    $listName = ($customName !== '' && count($sheets) === 1) ? $customName : portal_clean_name((string)$sh['name']);
+                    if ($listName === '') $listName = 'Lista ' . ($idx + 1);
+                    $pdo->prepare('INSERT INTO portal_lists (portal_id, name, description, columns_json, created_by) VALUES (?, ?, ?, ?, ?)')
+                        ->execute([$pid, $listName, 'Importada de ' . portal_clean_name((string)$files[0]['name']), json_encode($sh['headers'], JSON_UNESCAPED_UNICODE), $user['id']]);
+                    $newListId = portal_last_id($pdo, 'portal_lists');
+                    $createdIds[] = $newListId;
+                    $stIns = $pdo->prepare('INSERT INTO portal_list_items (list_id, data_json, created_by) VALUES (?, ?, ?)');
+                    foreach ($sh['rows'] as $row) {
+                        $stIns->execute([$newListId, json_encode($row, JSON_UNESCAPED_UNICODE), $user['id']]);
+                    }
+                }
+                $pdo->commit();
+                portal_redirect($url('lists', ['list' => $createdIds[0]]), count($createdIds) . ' lista(s) criada(s) a partir da planilha.');
+
+            case 'delete_list':
+                $needManage();
+                $lst = $getList((int)($_POST['list'] ?? 0));
+                if (!$lst) portal_redirect($back, '', 'Lista inválida.');
+                $pdo->prepare('DELETE FROM portal_lists WHERE id = ?')->execute([$lst['id']]);
+                portal_redirect($url('lists'), 'Lista excluída.');
+
+            case 'add_list_column':
+                $needEdit();
+                $lst = $getList((int)($_POST['list'] ?? 0));
+                $col = trim((string)($_POST['column_name'] ?? ''));
+                if (!$lst || $col === '') portal_redirect($back, '', 'Informe o nome da coluna.');
+                $cols = json_decode((string)$lst['columns_json'], true);
+                if (!is_array($cols)) $cols = [];
+                if (!in_array($col, $cols, true)) {
+                    $cols[] = mb_substr($col, 0, 80);
+                    $pdo->prepare('UPDATE portal_lists SET columns_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+                        ->execute([json_encode($cols, JSON_UNESCAPED_UNICODE), $lst['id']]);
+                }
+                portal_redirect($url('lists', ['list' => $lst['id']]), 'Coluna adicionada.');
+
+            case 'add_list_item':
+                $needEdit();
+                $lst = $getList((int)($_POST['list'] ?? 0));
+                if (!$lst) portal_redirect($back, '', 'Lista inválida.');
+                $cols = json_decode((string)$lst['columns_json'], true) ?: [];
+                $row = [];
+                foreach ($cols as $idx => $c) {
+                    $row[$c] = trim((string)($_POST['col_' . $idx] ?? ''));
+                }
+                $pdo->prepare('INSERT INTO portal_list_items (list_id, data_json, created_by) VALUES (?, ?, ?)')
+                    ->execute([$lst['id'], json_encode($row, JSON_UNESCAPED_UNICODE), $user['id']]);
+                portal_trigger_workflows($pdo, $config, $portal, $user, 'list_item_created', [
+                    'list_id' => (int)$lst['id'],
+                    'lista'   => (string)$lst['name'],
+                    'item'    => implode(' | ', array_filter($row, static fn($v) => $v !== '')),
+                ]);
+                portal_redirect($url('lists', ['list' => $lst['id']]), 'Item adicionado.');
+
+            case 'update_list_item':
+                $needEdit();
+                $lst = $getList((int)($_POST['list'] ?? 0));
+                $itemId = (int)($_POST['item_id'] ?? 0);
+                if (!$lst || $itemId <= 0) portal_redirect($back, '', 'Item inválido.');
+                $cols = json_decode((string)$lst['columns_json'], true) ?: [];
+                $row = [];
+                foreach ($cols as $idx => $c) {
+                    $row[$c] = trim((string)($_POST['col_' . $idx] ?? ''));
+                }
+                $pdo->prepare('UPDATE portal_list_items SET data_json = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND list_id = ?')
+                    ->execute([json_encode($row, JSON_UNESCAPED_UNICODE), $user['id'], $itemId, $lst['id']]);
+                portal_trigger_workflows($pdo, $config, $portal, $user, 'list_item_updated', [
+                    'list_id' => (int)$lst['id'],
+                    'lista'   => (string)$lst['name'],
+                    'item'    => implode(' | ', array_filter($row, static fn($v) => $v !== '')),
+                ]);
+                portal_redirect($url('lists', ['list' => $lst['id']]), 'Item atualizado.');
+
+            case 'delete_list_item':
+                $needEdit();
+                $lst = $getList((int)($_POST['list'] ?? 0));
+                $itemId = (int)($_POST['item_id'] ?? 0);
+                if ($lst && $itemId > 0) {
+                    $pdo->prepare('DELETE FROM portal_list_items WHERE id = ? AND list_id = ?')->execute([$itemId, $lst['id']]);
+                }
+                portal_redirect($url('lists', ['list' => $lst['id'] ?? 0]), 'Item removido.');
+
+            /* ----- Tarefas ----- */
+            case 'create_task':
+                $needEdit();
+                $title = mb_substr(trim((string)($_POST['title'] ?? '')), 0, 200);
+                if ($title === '') portal_redirect($back, '', 'Informe o título da tarefa.');
+                $assignedTo = (int)($_POST['assigned_to'] ?? 0) ?: null;
+                $workflowId = (int)($_POST['workflow_id'] ?? 0) ?: null;
+                if ($workflowId && !$getWorkflow($workflowId)) $workflowId = null;
+                $dependsOn = (int)($_POST['depends_on_task_id'] ?? 0) ?: null;
+                if ($dependsOn && !$getTask($dependsOn)) $dependsOn = null;
+                $isPlanned = ((int)($_POST['is_planned'] ?? 1)) === 1 ? 1 : 0;
+                $priority = array_key_exists((string)($_POST['priority'] ?? ''), PORTAL_TASK_PRIORITIES) ? (string)$_POST['priority'] : 'media';
+                $progress = max(0, min(100, (int)($_POST['progress'] ?? 0)));
+                $startDate = mb_substr(trim((string)($_POST['start_date'] ?? '')), 0, 20) ?: null;
+                $dueDate = mb_substr(trim((string)($_POST['due_date'] ?? '')), 0, 20) ?: null;
+                $estHours = max(0.0, (float)str_replace(',', '.', (string)($_POST['estimated_hours'] ?? 0)));
+                $estCost = max(0.0, (float)str_replace(',', '.', (string)($_POST['estimated_cost'] ?? 0)));
+                $desc = trim((string)($_POST['description'] ?? ''));
+                $pdo->prepare('INSERT INTO portal_tasks (portal_id, title, description, assigned_to, workflow_id, depends_on_task_id, is_planned, priority, status, progress, start_date, due_date, estimated_hours, estimated_cost, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+                    ->execute([$pid, $title, $desc, $assignedTo, $workflowId, $dependsOn, $isPlanned, $priority, 'pendente', $progress, $startDate, $dueDate, $estHours, $estCost, $user['id']]);
+                $newTaskId = portal_last_id($pdo, 'portal_tasks');
+                $attachedCnt = portal_attach_files_to_task($pdo, $pid, $newTaskId, $user, portal_uploaded_files('task_docs'));
+                portal_trigger_workflows($pdo, $config, $portal, $user, 'task_created', ['tarefa' => $title]);
+                if ($workflowId) {
+                    $linkedWf = $getWorkflow($workflowId);
+                    if ($linkedWf && (string)$linkedWf['trigger_type'] !== 'task_created') {
+                        portal_execute_workflow($pdo, $config, $portal, $user, $linkedWf, ['tarefa' => $title]);
+                    }
+                }
+                $retTab = in_array((string)($_POST['tab'] ?? ''), ['list', 'day', 'board'], true) ? (string)$_POST['tab'] : 'list';
+                portal_redirect($url('tasks', ['tab' => $retTab]), $attachedCnt > 0 ? "Tarefa criada com {$attachedCnt} documento(s) anexado(s) ao site." : 'Tarefa criada.');
+
+            case 'attach_task_doc':
+                $needEdit();
+                $t = $getTask((int)($_POST['task_id'] ?? 0));
+                if (!$t) portal_redirect($back, '', 'Tarefa inválida.');
+                $attachedCnt = portal_attach_files_to_task($pdo, $pid, (int)$t['id'], $user, portal_uploaded_files('task_docs'));
+                if ($attachedCnt === 0) portal_redirect($back, '', 'Selecione ao menos um arquivo para anexar.');
+                $retTab = in_array((string)($_POST['tab'] ?? ''), ['list', 'day', 'board'], true) ? (string)$_POST['tab'] : 'list';
+                portal_redirect($url('tasks', ['tab' => $retTab]), "{$attachedCnt} documento(s) anexado(s) à tarefa e salvos em Documentos do site.");
+
+            case 'update_task_status':
+                $needEdit();
+                $t = $getTask((int)($_POST['task_id'] ?? 0));
+                $status = (string)($_POST['status'] ?? 'pendente');
+                if (!$t || !array_key_exists($status, PORTAL_TASK_STATUSES)) portal_redirect($back, '', 'Tarefa inválida.');
+                $pdo->prepare('UPDATE portal_tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$status, $t['id']]);
+                if ($status === 'concluida' && $t['status'] !== 'concluida') {
+                    portal_trigger_workflows($pdo, $config, $portal, $user, 'task_completed', ['tarefa' => (string)$t['title']]);
+                    if (!empty($t['workflow_id'])) {
+                        $linkedWf = $getWorkflow((int)$t['workflow_id']);
+                        if ($linkedWf && (string)$linkedWf['trigger_type'] !== 'task_completed') {
+                            portal_execute_workflow($pdo, $config, $portal, $user, $linkedWf, ['tarefa' => (string)$t['title']]);
+                        }
+                    }
+                }
+                $retTab = in_array((string)($_POST['tab'] ?? ''), ['list', 'day', 'board'], true) ? (string)$_POST['tab'] : 'list';
+                portal_redirect($url('tasks', ['tab' => $retTab]), 'Status da tarefa atualizado.');
+
+            case 'delete_task':
+                $needEdit();
+                $t = $getTask((int)($_POST['task_id'] ?? 0));
+                if ($t) $pdo->prepare('DELETE FROM portal_tasks WHERE id = ?')->execute([$t['id']]);
+                $retTab = in_array((string)($_POST['tab'] ?? ''), ['list', 'day', 'board', 'gantt', 'network', 'resources'], true) ? (string)$_POST['tab'] : 'list';
+                portal_redirect($url('tasks', ['tab' => $retTab]), 'Tarefa excluída.');
+
+            case 'update_task_dates':
+                $needEdit();
+                $t = $getTask((int)($_POST['task_id'] ?? 0));
+                $sDate = mb_substr(trim((string)($_POST['start_date'] ?? '')), 0, 20) ?: null;
+                $dDate = mb_substr(trim((string)($_POST['due_date'] ?? '')), 0, 20) ?: null;
+                if ($t) {
+                    $pdo->prepare('UPDATE portal_tasks SET start_date = ?, due_date = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+                        ->execute([$sDate, $dDate, $t['id']]);
+                }
+                if (($_POST['ajax'] ?? '') === '1') {
+                    header('Content-Type: application/json; charset=utf-8');
+                    echo json_encode(['ok' => (bool)$t]);
+                    exit;
+                }
+                portal_redirect($url('tasks', ['tab' => 'gantt']), 'Datas atualizadas.');
+
+            case 'link_tasks':
+                $needEdit();
+                $t = $getTask((int)($_POST['task_id'] ?? 0));
+                $depId = (int)($_POST['depends_on_task_id'] ?? 0) ?: null;
+                if (!$t) portal_redirect($url('tasks', ['tab' => 'network']), '', 'Tarefa inválida.');
+                if ($depId && ($depId === (int)$t['id'] || !$getTask($depId))) {
+                    portal_redirect($url('tasks', ['tab' => 'network']), '', 'Dependência inválida.');
+                }
+                $pdo->prepare('UPDATE portal_tasks SET depends_on_task_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+                    ->execute([$depId, $t['id']]);
+                portal_redirect($url('tasks', ['tab' => 'network']), $depId ? 'Ligação entre tarefas criada.' : 'Ligação removida.');
+
+            /* ----- Workflows ----- */
+            case 'create_workflow':
+                $needEdit();
+                $name = mb_substr(trim((string)($_POST['name'] ?? '')), 0, 160);
+                $trigger = (string)($_POST['trigger_type'] ?? 'manual');
+                $actionType = (string)($_POST['action_type'] ?? 'send_email_group');
+                if ($name === '' || !isset(PORTAL_WORKFLOW_TRIGGERS[$trigger]) || !isset(PORTAL_WORKFLOW_ACTIONS[$actionType])) {
+                    portal_redirect($back, '', 'Dados do workflow inválidos.');
+                }
+                $triggerListId = (int)($_POST['trigger_list_id'] ?? 0) ?: null;
+                $cfg = [
+                    'to'      => trim((string)($_POST['email_to'] ?? '')),
+                    'subject' => trim((string)($_POST['subject'] ?? '')),
+                    'body'    => trim((string)($_POST['body'] ?? '')),
+                ];
+                $pdo->prepare('INSERT INTO portal_workflows (portal_id, name, trigger_type, trigger_list_id, action_type, action_config_json, active, created_by) VALUES (?, ?, ?, ?, ?, ?, 1, ?)')
+                    ->execute([$pid, $name, $trigger, $triggerListId, $actionType, json_encode($cfg, JSON_UNESCAPED_UNICODE), $user['id']]);
+                portal_redirect($url('workflows'), 'Workflow criado.');
+
+            case 'toggle_workflow':
+                $needEdit();
+                $wf = $getWorkflow((int)($_POST['workflow_id'] ?? 0));
+                if ($wf) {
+                    $newActive = !empty($wf['active']) ? 0 : 1;
+                    $pdo->prepare('UPDATE portal_workflows SET active = ? WHERE id = ?')->execute([$newActive, $wf['id']]);
+                }
+                portal_redirect($url('workflows'), 'Status do workflow atualizado.');
+
+            case 'run_workflow':
+                $needEdit();
+                $wf = $getWorkflow((int)($_POST['workflow_id'] ?? 0));
+                if (!$wf) portal_redirect($back, '', 'Workflow inválido.');
+                $res = portal_execute_workflow($pdo, $config, $portal, $user, $wf);
+                if ($res['status'] === 'ok') {
+                    portal_redirect($url('workflows'), 'Workflow executado: ' . $res['summary']);
+                }
+                portal_redirect($url('workflows'), '', 'Falha no workflow: ' . $res['summary']);
+
+            case 'delete_workflow':
+                $needManage();
+                $wf = $getWorkflow((int)($_POST['workflow_id'] ?? 0));
+                if ($wf) $pdo->prepare('DELETE FROM portal_workflows WHERE id = ?')->execute([$wf['id']]);
+                portal_redirect($url('workflows'), 'Workflow excluído.');
         }
     } catch (Throwable $ex) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -763,8 +1093,19 @@ elseif ($page === 'news'):
 elseif ($page === 'chat'):
     $chs = $pdo->prepare('SELECT * FROM portal_channels WHERE portal_id = ? ORDER BY id');
     $chs->execute([$pid]);
-    $chs = $chs->fetchAll();
-    $ch = $getChannel((int)($_GET['channel'] ?? 0)) ?? ($chs[0] ?? null);
+    $chs = array_values(array_filter($chs->fetchAll(), static fn($c) => portal_user_can_access_channel($pdo, $c, (int)$user['id'])));
+    $reqCh = $getChannel((int)($_GET['channel'] ?? 0));
+    if ($reqCh && !portal_user_can_access_channel($pdo, $reqCh, (int)$user['id'])) $reqCh = null;
+    $ch = $reqCh ?? ($chs[0] ?? null);
+    $chParticipants = [];
+    if ($ch && isset($ch['is_general']) && (int)$ch['is_general'] === 0) {
+        $stChP = $pdo->prepare('SELECT u.name FROM portal_channel_members cm JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ? ORDER BY u.name');
+        $stChP->execute([$ch['id']]);
+        $chParticipants = $stChP->fetchAll(PDO::FETCH_COLUMN);
+    }
+    $stChatMembers = $pdo->prepare('SELECT u.id, u.name FROM portal_members m JOIN users u ON u.id = m.user_id WHERE m.portal_id = ? AND u.active = 1 AND u.id <> ? ORDER BY u.name');
+    $stChatMembers->execute([$pid, (int)$user['id']]);
+    $chatMembers = $stChatMembers->fetchAll();
     $msgs = [];
     if ($ch) {
         $st = $pdo->prepare('SELECT id, user_id, display_name, message, created_at FROM portal_messages WHERE channel_id = ? ORDER BY id DESC LIMIT 100');
@@ -775,14 +1116,22 @@ elseif ($page === 'chat'):
   <div class="pt-chat-layout">
     <aside class="pt-panel pt-channels">
       <div class="pt-panel-head"><h2>Canais</h2><?php if ($canEdit): ?><button class="sr-btn sr-btn-secondary sr-btn-sm" onclick="document.getElementById('dlgCh').showModal()">+</button><?php endif; ?></div>
-      <?php foreach ($chs as $c): ?>
-        <a class="pt-channel<?= $ch && (int)$ch['id'] === (int)$c['id'] ? ' on' : '' ?>" href="<?= e($url('chat', ['channel' => $c['id']])) ?>"># <?= e($c['name']) ?></a>
+      <?php foreach ($chs as $c):
+        $isGen = !isset($c['is_general']) || (int)$c['is_general'] === 1;
+      ?>
+        <a class="pt-channel<?= $ch && (int)$ch['id'] === (int)$c['id'] ? ' on' : '' ?>" href="<?= e($url('chat', ['channel' => $c['id']])) ?>"><?= $isGen ? '#' : '🔒' ?> <?= e($c['name']) ?></a>
       <?php endforeach; ?>
     </aside>
-    <?php if ($ch): ?>
+    <?php if ($ch):
+      $chIsGen = !isset($ch['is_general']) || (int)$ch['is_general'] === 1;
+    ?>
     <section class="pt-panel pt-chat">
       <div class="pt-panel-head">
-        <div><h2># <?= e($ch['name']) ?></h2><?php if ($ch['description']): ?><div class="pt-muted pt-small"><?= e($ch['description']) ?></div><?php endif; ?></div>
+        <div>
+          <h2><?= $chIsGen ? '#' : '🔒' ?> <?= e($ch['name']) ?> <span class="sr-badge"><?= $chIsGen ? '🌐 Geral' : '🔒 Específica' ?></span></h2>
+          <?php if ($ch['description']): ?><div class="pt-muted pt-small"><?= e($ch['description']) ?></div><?php endif; ?>
+          <?php if (!$chIsGen && $chParticipants): ?><div class="pt-muted pt-small">Participantes: <?= e(implode(', ', $chParticipants)) ?></div><?php endif; ?>
+        </div>
         <?php if ($canManage && count($chs) > 1): ?><form method="post" onsubmit="return confirm('Excluir o canal e todas as mensagens?')"><?= $hidden('delete_channel', ['channel' => $ch['id']]) ?><button class="sr-btn sr-btn-danger sr-btn-sm">Excluir canal</button></form><?php endif; ?>
       </div>
       <div class="pt-chat-messages" id="ptMsgs">
@@ -841,9 +1190,26 @@ elseif ($page === 'chat'):
   </div>
   <?php if ($canEdit): ?>
   <dialog id="dlgCh" class="pt-dialog"><form method="post"><?= $hidden('create_channel') ?>
-    <h2>Novo canal</h2>
-    <div class="sr-form-group"><label class="sr-label">Nome</label><input class="sr-input" name="name" required maxlength="80" placeholder="Ex.: projetos, avisos, suporte"></div>
+    <h2>Nova conversa / canal</h2>
+    <div class="sr-form-group"><label class="sr-label">Nome</label><input class="sr-input" name="name" required maxlength="80" placeholder="Ex.: projetos, avisos, alinhamento"></div>
     <div class="sr-form-group"><label class="sr-label">Descrição</label><input class="sr-input" name="description" maxlength="255"></div>
+    <div class="sr-form-group">
+      <label class="sr-label">Visibilidade</label>
+      <label class="pt-radio"><input type="radio" name="scope" value="general" checked onchange="document.getElementById('chMembersBox').style.display='none'"> <span><strong>🌐 Geral</strong> — visível para todo o grupo do site</span></label>
+      <label class="pt-radio"><input type="radio" name="scope" value="specific" onchange="document.getElementById('chMembersBox').style.display='block'"> <span><strong>🔒 Específica</strong> — apenas para as pessoas selecionadas</span></label>
+    </div>
+    <div class="sr-form-group" id="chMembersBox" style="display:none;">
+      <label class="sr-label">Pessoas do grupo</label>
+      <?php if (!$chatMembers): ?>
+        <p class="pt-muted pt-small">Nenhum outro membro no grupo do portal ainda.</p>
+      <?php else: ?>
+        <div style="max-height:160px;overflow-y:auto;border:1px solid var(--border-glass);border-radius:8px;padding:8px 12px;">
+          <?php foreach ($chatMembers as $cm): ?>
+            <label class="pt-radio"><input type="checkbox" name="member_ids[]" value="<?= (int)$cm['id'] ?>"> <span><?= e($cm['name']) ?></span></label>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+    </div>
     <div class="pt-dialog-actions"><button type="button" class="sr-btn sr-btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button><button class="sr-btn sr-btn-primary">Criar</button></div>
   </form></dialog>
   <?php endif; ?>
@@ -907,7 +1273,7 @@ elseif ($page === 'rooms'):
  * MEMBROS
  * ===================================================================== */
 elseif ($page === 'members'):
-    $st = $pdo->prepare("SELECT m.user_id, m.role, m.created_at, u.name, u.email FROM portal_members m JOIN users u ON u.id = m.user_id WHERE m.portal_id = ?
+    $st = $pdo->prepare("SELECT m.user_id, m.role, m.created_at, u.name, u.email, u.ramal, u.is_ai FROM portal_members m JOIN users u ON u.id = m.user_id WHERE m.portal_id = ?
                          ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, u.name");
     $st->execute([$pid]);
     $members = $st->fetchAll();
@@ -930,7 +1296,8 @@ elseif ($page === 'members'):
     <div><h1>Membros</h1><p class="pt-muted"><?= count($members) ?> pessoa(s) neste site<?= $portal['visibility'] === 'internal' ? '. Como o site é interno, qualquer usuário logado também pode entrar como visitante.' : '.' ?></p></div>
     <?php if ($isMember): ?><form method="post" onsubmit="return confirm('Sair deste site?')"><?= $hidden('leave') ?><button class="sr-btn sr-btn-secondary">Sair do site</button></form><?php endif; ?>
   </div>
-  <?php if ($canManage): ?>
+  <?php $isSysAdmin = portal_is_sysadmin($user); ?>
+  <?php if ($isSysAdmin): ?>
   <section class="pt-panel">
     <form method="post" class="pt-inline-form"><?= $hidden('add_member') ?>
       <input class="sr-input" name="email" list="ptUsers" placeholder="E-mail do usuário" required style="flex: 2 1 240px;">
@@ -948,14 +1315,25 @@ elseif ($page === 'members'):
       <div class="pt-item">
         <div class="sr-user-avatar"><?= e(mb_strtoupper(mb_substr((string)$m['name'], 0, 1))) ?></div>
         <div class="pt-item-main"><div class="pt-item-title"><?= e($m['name']) ?><?= (int)$m['user_id'] === (int)$user['id'] ? ' (você)' : '' ?></div><div class="pt-muted pt-small"><?= e($m['email']) ?></div></div>
-        <?php if ($canManage): ?>
         <div class="pt-item-actions">
+          <?php if ((int)$m['user_id'] !== (int)$user['id']):
+            $mSipHost = explode(':', (string)($_SERVER['HTTP_HOST'] ?? 'localhost'))[0] . ':5060';
+            $mSipExt = trim((string)($m['ramal'] ?? '')) !== '' ? trim((string)$m['ramal']) : (string)(int)$m['user_id'];
+            $mSipUri = 'sip:' . rawurlencode($mSipExt) . '@' . $mSipHost;
+          ?>
+            <?php if (empty($m['is_ai'])): ?>
+              <form method="post" style="display:inline;"><?= $hidden('call_member', ['target_user_id' => $m['user_id'], 'call_type' => 'video']) ?><button class="sr-btn sr-btn-primary sr-btn-sm" title="Iniciar Video Chamada">📹 Video Chamada</button></form>
+              <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($mSipUri) ?>" title="Ligar via SIP (<?= e($mSipUri) ?>)">📞 Ligação tel.</a>
+            <?php endif; ?>
+            <a class="sr-btn sr-btn-secondary sr-btn-sm" href="chat.php?peer=<?= (int)$m['user_id'] ?>" title="Abrir Chat direto">💬 Chat</a>
+          <?php endif; ?>
+          <?php if ($isSysAdmin): ?>
           <form method="post"><?= $hidden('set_role', ['user' => $m['user_id']]) ?>
             <select class="sr-input" name="role" onchange="this.form.submit()"><?php foreach (PORTAL_ROLES as $k => $v): ?><option value="<?= $k ?>"<?= $k === $m['role'] ? ' selected' : '' ?>><?= e($v) ?></option><?php endforeach; ?></select>
           </form>
           <form method="post" onsubmit="return confirm('Remover este membro do site?')"><?= $hidden('remove_member', ['user' => $m['user_id']]) ?><button class="sr-btn sr-btn-secondary sr-btn-sm" title="Remover">✕</button></form>
+          <?php endif; ?>
         </div>
-        <?php endif; ?>
       </div>
     <?php endforeach; ?>
   </section>
@@ -996,6 +1374,654 @@ elseif ($page === 'settings'):
       <button class="sr-btn sr-btn-danger">Arquivar site</button>
     </form>
   </section>
+
+<?php
+/* =====================================================================
+ * LISTAS (Excel / Autogerenciadas)
+ * ===================================================================== */
+elseif ($page === 'lists'):
+    $stLists = $pdo->prepare('SELECT l.*, (SELECT COUNT(*) FROM portal_list_items i WHERE i.list_id = l.id) AS item_count FROM portal_lists l WHERE l.portal_id = ? ORDER BY l.id DESC');
+    $stLists->execute([$pid]);
+    $lists = $stLists->fetchAll();
+    $selListId = (int)($_GET['list'] ?? 0);
+    $selList = $selListId > 0 ? $getList($selListId) : null;
+    $qList = trim((string)($_GET['q'] ?? ''));
+    $pg = max(1, (int)($_GET['pg'] ?? 1));
+    $perPage = 50;
+    $cols = [];
+    $items = [];
+    $totalItems = 0;
+    $totalPages = 1;
+    if ($selList) {
+        $cols = json_decode((string)$selList['columns_json'], true);
+        if (!is_array($cols)) $cols = [];
+        if ($qList !== '') {
+            $stItems = $pdo->prepare('SELECT * FROM portal_list_items WHERE list_id = ? AND LOWER(data_json) LIKE ? ORDER BY id ASC');
+            $stItems->execute([$selList['id'], '%' . mb_strtolower($qList) . '%']);
+            $allMatched = $stItems->fetchAll();
+            $totalItems = count($allMatched);
+            $totalPages = max(1, (int)ceil($totalItems / $perPage));
+            if ($pg > $totalPages) $pg = $totalPages;
+            $items = array_slice($allMatched, ($pg - 1) * $perPage, $perPage);
+        } else {
+            $stCnt = $pdo->prepare('SELECT COUNT(*) FROM portal_list_items WHERE list_id = ?');
+            $stCnt->execute([$selList['id']]);
+            $totalItems = (int)$stCnt->fetchColumn();
+            $totalPages = max(1, (int)ceil($totalItems / $perPage));
+            if ($pg > $totalPages) $pg = $totalPages;
+            $offset = ($pg - 1) * $perPage;
+            $stItems = $pdo->prepare("SELECT * FROM portal_list_items WHERE list_id = ? ORDER BY id ASC LIMIT {$perPage} OFFSET {$offset}");
+            $stItems->execute([$selList['id']]);
+            $items = $stItems->fetchAll();
+        }
+    }
+?>
+  <div class="pt-page-head">
+    <div>
+      <h1>Listas</h1>
+      <p class="pt-muted">Gerencie múltiplas listas, importe abas do Excel (.xlsx / .csv), edite localmente e exporte.</p>
+    </div>
+    <?php if ($canEdit): ?>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="sr-btn sr-btn-primary" onclick="document.getElementById('dlgImportExcel').showModal()">📥 Importar Excel / CSV</button>
+        <button class="sr-btn sr-btn-secondary" onclick="document.getElementById('dlgNewList').showModal()">+ Nova lista</button>
+      </div>
+    <?php endif; ?>
+  </div>
+
+  <?php if (!$selList): ?>
+    <?php if (!$lists): ?>
+      <div class="pt-empty"><div style="font-size:2.5rem">📊</div><h2>Nenhuma lista criada</h2><p class="pt-muted">Envie uma planilha Excel (.xlsx ou .csv) para gerar uma ou mais listas autogerenciadas, ou crie uma manualmente.</p></div>
+    <?php else: ?>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;">
+        <?php foreach ($lists as $l):
+          $lCols = json_decode((string)$l['columns_json'], true);
+          $colCount = is_array($lCols) ? count($lCols) : 0;
+        ?>
+          <section class="pt-panel" style="margin-bottom:0;display:flex;flex-direction:column;gap:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+              <div>
+                <h2 style="font-size:1.1rem;margin-bottom:4px;">📊 <?= e($l['name']) ?></h2>
+                <div class="pt-muted pt-small"><?= (int)$l['item_count'] ?> registro(s) · <?= $colCount ?> coluna(s)</div>
+                <?php if (!empty($l['description'])): ?><div class="pt-muted pt-small" style="margin-top:4px;"><?= e($l['description']) ?></div><?php endif; ?>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;">
+              <a class="sr-btn sr-btn-primary sr-btn-sm" href="<?= e($url('lists', ['list' => $l['id']])) ?>">Abrir lista</a>
+              <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('lists', ['list' => $l['id'], 'export' => 'xlsx'])) ?>">⬇ Excel</a>
+              <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('lists', ['list' => $l['id'], 'export' => 'csv'])) ?>">⬇ CSV</a>
+              <?php if ($canManage): ?>
+                <form method="post" style="margin-left:auto;" onsubmit="return confirm('Excluir esta lista e todos os itens?')"><?= $hidden('delete_list', ['list' => $l['id']]) ?><button class="sr-btn sr-btn-danger sr-btn-sm" title="Excluir lista">🗑️</button></form>
+              <?php endif; ?>
+            </div>
+          </section>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+  <?php else: ?>
+  <section class="pt-panel">
+    <div class="pt-panel-head" style="flex-wrap:wrap;gap:10px;">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('lists')) ?>">← Todas as listas (<?= count($lists) ?>)</a>
+        <div>
+          <h2 style="display:inline;"><?= e($selList['name']) ?></h2>
+          <span class="pt-count"><?= $totalItems ?></span>
+          <?php if (!empty($selList['description'])): ?><div class="pt-muted pt-small"><?= e($selList['description']) ?></div><?php endif; ?>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('lists', ['list' => $selList['id'], 'export' => 'xlsx'])) ?>">⬇ Exportar Excel (.xlsx)</a>
+        <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('lists', ['list' => $selList['id'], 'export' => 'csv'])) ?>">⬇ Exportar CSV</a>
+        <?php if ($canEdit): ?>
+          <button class="sr-btn sr-btn-secondary sr-btn-sm" onclick="document.getElementById('dlgAddCol').showModal()">+ Coluna</button>
+        <?php endif; ?>
+        <?php if ($canManage): ?>
+          <form method="post" onsubmit="return confirm('Excluir esta lista e todos os itens?')"><?= $hidden('delete_list', ['list' => $selList['id']]) ?><button class="sr-btn sr-btn-danger sr-btn-sm">Excluir lista</button></form>
+        <?php endif; ?>
+      </div>
+    </div>
+
+    <form method="get" class="pt-inline-form" style="margin-bottom:14px;">
+      <input type="hidden" name="site" value="<?= e($portal['slug']) ?>">
+      <input type="hidden" name="p" value="lists">
+      <input type="hidden" name="list" value="<?= (int)$selList['id'] ?>">
+      <input class="sr-input" name="q" value="<?= e($qList) ?>" placeholder="🔍 Buscar nesta lista..." style="flex:1 1 240px;">
+      <button class="sr-btn sr-btn-primary sr-btn-sm">Buscar</button>
+      <?php if ($qList !== ''): ?>
+        <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('lists', ['list' => $selList['id']])) ?>">Limpar</a>
+      <?php endif; ?>
+    </form>
+
+    <div style="overflow-x:auto;">
+      <table class="pt-table" style="width:100%;border-collapse:collapse;font-size:0.86rem;">
+        <thead>
+          <tr>
+            <?php foreach ($cols as $c): ?>
+              <th style="white-space:nowrap;"><?= e((string)$c) ?></th>
+            <?php endforeach; ?>
+            <?php if ($canEdit): ?><th style="width:110px;text-align:right;">Ações</th><?php endif; ?>
+          </tr>
+        </thead>
+        <tbody>
+          <?php if ($canEdit): ?>
+            <tr style="background:rgba(0,210,255,0.05);">
+              <form id="frmNewItem" method="post"><?= $hidden('add_list_item', ['list' => $selList['id']]) ?></form>
+              <?php foreach ($cols as $cIdx => $c): ?>
+                <td><input class="sr-input" form="frmNewItem" name="col_<?= $cIdx ?>" placeholder="<?= e((string)$c) ?>" style="padding:5px 8px;min-width:110px;"></td>
+              <?php endforeach; ?>
+              <td style="text-align:right;white-space:nowrap;">
+                <button class="sr-btn sr-btn-success sr-btn-sm" form="frmNewItem">+ Adicionar</button>
+              </td>
+            </tr>
+          <?php endif; ?>
+          <?php foreach ($items as $it):
+            $rowData = json_decode((string)$it['data_json'], true);
+            if (!is_array($rowData)) $rowData = [];
+            $iid = (int)$it['id'];
+            $formId = 'frmItem_' . $iid;
+          ?>
+            <tr id="rowView_<?= $iid ?>">
+              <?php foreach ($cols as $c): ?>
+                <td><?= e((string)($rowData[$c] ?? '')) ?></td>
+              <?php endforeach; ?>
+              <?php if ($canEdit): ?>
+                <td style="text-align:right;white-space:nowrap;">
+                  <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" onclick="document.getElementById('rowView_<?= $iid ?>').style.display='none';document.getElementById('rowEdit_<?= $iid ?>').style.display='table-row';" title="Editar">✏️</button>
+                  <form method="post" style="display:inline;" onsubmit="return confirm('Remover este item?')"><?= $hidden('delete_list_item', ['list' => $selList['id'], 'item_id' => $iid]) ?><button class="sr-btn sr-btn-secondary sr-btn-sm" title="Remover">✕</button></form>
+                </td>
+              <?php endif; ?>
+            </tr>
+            <?php if ($canEdit): ?>
+            <tr id="rowEdit_<?= $iid ?>" style="display:none;background:rgba(255,255,255,0.04);">
+              <form id="<?= $formId ?>" method="post"><?= $hidden('update_list_item', ['list' => $selList['id'], 'item_id' => $iid]) ?></form>
+              <?php foreach ($cols as $cIdx => $c): ?>
+                <td><input class="sr-input" form="<?= $formId ?>" name="col_<?= $cIdx ?>" value="<?= e((string)($rowData[$c] ?? '')) ?>" style="padding:5px 8px;min-width:110px;"></td>
+              <?php endforeach; ?>
+              <td style="text-align:right;white-space:nowrap;">
+                <button class="sr-btn sr-btn-primary sr-btn-sm" form="<?= $formId ?>" title="Salvar">💾</button>
+                <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" onclick="document.getElementById('rowEdit_<?= $iid ?>').style.display='none';document.getElementById('rowView_<?= $iid ?>').style.display='table-row';" title="Cancelar">✕</button>
+              </td>
+            </tr>
+            <?php endif; ?>
+          <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+
+    <?php if ($totalPages > 1): ?>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:14px;flex-wrap:wrap;">
+        <div class="pt-muted pt-small">Página <?= $pg ?> de <?= $totalPages ?> (<?= $totalItems ?> registros)</div>
+        <div style="display:flex;gap:8px;">
+          <?php if ($pg > 1): ?>
+            <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('lists', ['list' => $selList['id'], 'q' => $qList, 'pg' => $pg - 1])) ?>">← Anterior</a>
+          <?php endif; ?>
+          <?php if ($pg < $totalPages): ?>
+            <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('lists', ['list' => $selList['id'], 'q' => $qList, 'pg' => $pg + 1])) ?>">Próxima →</a>
+          <?php endif; ?>
+        </div>
+      </div>
+    <?php endif; ?>
+  </section>
+  <?php endif; ?>
+
+  <?php if ($canEdit): ?>
+  <dialog id="dlgImportExcel" class="pt-dialog">
+    <form method="post" enctype="multipart/form-data">
+      <?= $hidden('import_excel') ?>
+      <h3>Importar aba do Excel / CSV</h3>
+      <div class="sr-form-group">
+        <label class="sr-label">Arquivo (.xlsx ou .csv)</label>
+        <input type="file" name="spreadsheet" accept=".xlsx,.csv,.tsv" required class="sr-input">
+      </div>
+      <div class="sr-form-group">
+        <label class="sr-label">Nome exato da aba (opcional — em branco importa todas as abas)</label>
+        <input class="sr-input" name="sheet_name" placeholder="Ex: Planilha1">
+      </div>
+      <div class="sr-form-group">
+        <label class="sr-label">Nome da lista (opcional)</label>
+        <input class="sr-input" name="list_name" placeholder="Usa o nome da aba se vazio">
+      </div>
+      <div class="pt-dialog-actions">
+        <button type="button" class="sr-btn sr-btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button>
+        <button class="sr-btn sr-btn-primary">Importar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlgNewList" class="pt-dialog">
+    <form method="post">
+      <?= $hidden('create_list') ?>
+      <h3>Nova Lista</h3>
+      <div class="sr-form-group"><label class="sr-label">Nome da lista</label><input class="sr-input" name="name" required></div>
+      <div class="sr-form-group"><label class="sr-label">Colunas (separadas por vírgula)</label><input class="sr-input" name="columns" value="Título, Responsável, Status"></div>
+      <div class="sr-form-group"><label class="sr-label">Descrição</label><input class="sr-input" name="description"></div>
+      <div class="pt-dialog-actions">
+        <button type="button" class="sr-btn sr-btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button>
+        <button class="sr-btn sr-btn-primary">Criar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <?php if ($selList): ?>
+  <dialog id="dlgAddCol" class="pt-dialog">
+    <form method="post">
+      <?= $hidden('add_list_column', ['list' => $selList['id']]) ?>
+      <h3>Adicionar coluna em "<?= e($selList['name']) ?>"</h3>
+      <div class="sr-form-group"><label class="sr-label">Nome da coluna</label><input class="sr-input" name="column_name" required></div>
+      <div class="pt-dialog-actions">
+        <button type="button" class="sr-btn sr-btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button>
+        <button class="sr-btn sr-btn-primary">Adicionar</button>
+      </div>
+    </form>
+  </dialog>
+  <?php endif; ?>
+  <?php endif; ?>
+
+<?php
+/* =====================================================================
+ * TAREFAS
+ * ===================================================================== */
+elseif ($page === 'tasks'):
+    $tab = (string)($_GET['tab'] ?? 'list');
+    if (!in_array($tab, ['list', 'day', 'board', 'gantt', 'network', 'resources', 'new'], true)) $tab = 'list';
+    if ($tab === 'new' && !$canEdit) $tab = 'list';
+
+    $fQuery = trim((string)($_GET['q'] ?? ''));
+    $fAssignee = (int)($_GET['assignee'] ?? 0);
+    $fDate = trim((string)($_GET['date'] ?? ''));
+    $fStatus = (string)($_GET['status'] ?? '');
+    $fPlanned = (string)($_GET['planned'] ?? '');
+
+    $stTasks = $pdo->prepare('SELECT t.*, u.name AS assignee_name, wf.name AS workflow_name FROM portal_tasks t LEFT JOIN users u ON u.id = t.assigned_to LEFT JOIN portal_workflows wf ON wf.id = t.workflow_id WHERE t.portal_id = ? ORDER BY CASE t.status WHEN \'pendente\' THEN 0 WHEN \'em_andamento\' THEN 1 ELSE 2 END, COALESCE(NULLIF(t.due_date, \'\'), \'9999-12-31\') ASC, t.id DESC');
+    $stTasks->execute([$pid]);
+    $allTasks = $stTasks->fetchAll();
+
+    $tasks = array_values(array_filter($allTasks, static function (array $t) use ($fQuery, $fAssignee, $fDate, $fStatus, $fPlanned): bool {
+        if ($fQuery !== '') {
+            $hay = mb_strtolower((string)$t['title'] . ' ' . (string)($t['description'] ?? '') . ' ' . (string)($t['assignee_name'] ?? ''));
+            if (!str_contains($hay, mb_strtolower($fQuery))) return false;
+        }
+        if ($fAssignee > 0 && (int)($t['assigned_to'] ?? 0) !== $fAssignee) return false;
+        if ($fDate !== '' && (string)($t['due_date'] ?? '') !== $fDate) return false;
+        if ($fStatus !== '' && (string)$t['status'] !== $fStatus) return false;
+        $plannedVal = isset($t['is_planned']) ? (int)$t['is_planned'] : 1;
+        if ($fPlanned === '1' && $plannedVal !== 1) return false;
+        if ($fPlanned === '0' && $plannedVal !== 0) return false;
+        return true;
+    }));
+
+    $stM = $pdo->prepare('SELECT u.id, u.name FROM portal_members m JOIN users u ON u.id = m.user_id WHERE m.portal_id = ? AND u.active = 1 ORDER BY u.name');
+    $stM->execute([$pid]);
+    $portalMembers = $stM->fetchAll();
+    $stTaskWfs = $pdo->prepare('SELECT id, name FROM portal_workflows WHERE portal_id = ? ORDER BY name');
+    $stTaskWfs->execute([$pid]);
+    $taskWorkflows = $stTaskWfs->fetchAll();
+    $taskDocsMap = [];
+    if ($allTasks) {
+        $stTD = $pdo->prepare('SELECT td.task_id, d.id, d.original_name, d.file_size FROM portal_task_documents td JOIN portal_documents d ON d.id = td.document_id JOIN portal_tasks t ON t.id = td.task_id WHERE t.portal_id = ? ORDER BY d.id ASC');
+        $stTD->execute([$pid]);
+        foreach ($stTD->fetchAll() as $td) {
+            $taskDocsMap[(int)$td['task_id']][] = $td;
+        }
+    }
+
+    $renderTaskCard = static function (array $t, bool $compact = false) use ($hidden, $canEdit, $taskDocsMap, $tab): void {
+        $tDocs = $taskDocsMap[(int)$t['id']] ?? [];
+        $isPlanned = !isset($t['is_planned']) || (int)$t['is_planned'] === 1; ?>
+      <div class="pt-item"<?= $compact ? ' style="flex-direction:column;align-items:stretch;gap:8px;padding:12px;background:rgba(255,255,255,0.03);border:1px solid var(--border-glass);border-radius:10px;margin-bottom:10px;"' : '' ?>>
+        <div style="display:flex;align-items:flex-start;gap:10px;width:100%;">
+          <div class="pt-item-icon"><?= $t['status'] === 'concluida' ? '✅' : ($t['status'] === 'em_andamento' ? '🔄' : '📝') ?></div>
+          <div class="pt-item-main">
+            <div class="pt-item-title">
+              <?= e($t['title']) ?>
+              <span class="sr-badge"><?= e(PORTAL_TASK_PRIORITIES[$t['priority']] ?? $t['priority']) ?></span>
+              <span class="sr-badge" style="<?= $isPlanned ? 'color:#93c5fd;border-color:rgba(147,197,253,.35);' : 'color:#fca5a5;border-color:rgba(252,165,165,.35);' ?>"><?= $isPlanned ? '📅 Planejada' : '⚡ Não planejada' ?></span>
+              <?php if (!empty($t['workflow_name'])): ?>
+                <span class="sr-badge" style="color:#fcd34d;border-color:rgba(252,211,77,.35);">⚡ <?= e($t['workflow_name']) ?></span>
+              <?php endif; ?>
+            </div>
+            <div class="pt-muted pt-small">
+              <?= $t['assignee_name'] ? '👤 ' . e($t['assignee_name']) : 'Sem responsável' ?>
+              <?= $t['due_date'] ? ' · 📅 Prazo: ' . e($t['due_date']) : '' ?>
+              <?= $t['description'] ? ' · ' . e(mb_strimwidth((string)$t['description'], 0, 100, '…')) : '' ?>
+            </div>
+            <?php if ($tDocs): ?>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+                <?php foreach ($tDocs as $td): ?>
+                  <a class="sr-btn sr-btn-secondary sr-btn-sm" href="portal_file.php?doc=<?= (int)$td['id'] ?>" target="_blank">📎 <?= e($td['original_name']) ?> (<?= e(portal_human_size((int)$td['file_size'])) ?>)</a>
+                <?php endforeach; ?>
+              </div>
+            <?php endif; ?>
+          </div>
+        </div>
+        <?php if ($canEdit): ?>
+        <div class="pt-item-actions"<?= $compact ? ' style="margin-left:0;justify-content:flex-end;"' : '' ?>>
+          <form method="post" enctype="multipart/form-data" style="display:inline;">
+            <?= $hidden('attach_task_doc', ['task_id' => $t['id'], 'tab' => $tab]) ?>
+            <label class="sr-btn sr-btn-secondary sr-btn-sm" style="cursor:pointer;" title="Anexar documento (salva também em Documentos do site)">
+              📎 Anexar
+              <input type="file" name="task_docs[]" multiple hidden onchange="this.form.submit()">
+            </label>
+          </form>
+          <form method="post"><?= $hidden('update_task_status', ['task_id' => $t['id'], 'tab' => $tab]) ?>
+            <select class="sr-input" name="status" onchange="this.form.submit()">
+              <?php foreach (PORTAL_TASK_STATUSES as $sk => $sv): ?>
+                <option value="<?= $sk ?>"<?= $sk === $t['status'] ? ' selected' : '' ?>><?= e($sv) ?></option>
+              <?php endforeach; ?>
+            </select>
+          </form>
+          <form method="post" onsubmit="return confirm('Excluir esta tarefa?')"><?= $hidden('delete_task', ['task_id' => $t['id'], 'tab' => $tab]) ?><button class="sr-btn sr-btn-secondary sr-btn-sm">✕</button></form>
+        </div>
+        <?php endif; ?>
+      </div>
+    <?php };
+
+    $renderTaskFormFields = static function (string $defaultDate = '') use ($portalMembers, $taskWorkflows, $allTasks): void { ?>
+      <div class="sr-form-group"><label class="sr-label">Título</label><input class="sr-input" name="title" required></div>
+      <div class="sr-form-group"><label class="sr-label">Descrição</label><textarea class="sr-input" name="description" rows="2"></textarea></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;">
+        <div class="sr-form-group"><label class="sr-label">Responsável (Grupo)</label>
+          <select class="sr-input" name="assigned_to" style="width:100%;">
+            <option value="0">— Sem responsável —</option>
+            <?php foreach ($portalMembers as $pm): ?>
+              <option value="<?= (int)$pm['id'] ?>"><?= e($pm['name']) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="sr-form-group"><label class="sr-label">Tipo na Esteira</label>
+          <select class="sr-input" name="is_planned" style="width:100%;">
+            <option value="1" selected>📅 Planejada</option>
+            <option value="0">⚡ Não planejada</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;">
+        <div class="sr-form-group"><label class="sr-label">Início (opcional)</label><input class="sr-input" type="date" name="start_date" value="<?= e($defaultDate ?: date('Y-m-d')) ?>"></div>
+        <div class="sr-form-group"><label class="sr-label">Prazo / Fim (opcional)</label><input class="sr-input" type="date" name="due_date" value="<?= e($defaultDate) ?>"></div>
+        <div class="sr-form-group"><label class="sr-label">Progresso (%)</label><input class="sr-input" type="number" name="progress" min="0" max="100" value="0"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;">
+        <div class="sr-form-group"><label class="sr-label">Prioridade</label>
+          <select class="sr-input" name="priority" style="width:100%;">
+            <?php foreach (PORTAL_TASK_PRIORITIES as $pk => $pv): ?>
+              <option value="<?= $pk ?>"<?= $pk === 'media' ? ' selected' : '' ?>><?= e($pv) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="sr-form-group"><label class="sr-label">Horas estimadas</label><input class="sr-input" type="number" step="0.5" min="0" name="estimated_hours" value="4"></div>
+        <div class="sr-form-group"><label class="sr-label">Custo estimado (R$)</label><input class="sr-input" type="number" step="0.01" min="0" name="estimated_cost" value="0"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;">
+        <div class="sr-form-group"><label class="sr-label">Depende da tarefa (opcional)</label>
+          <select class="sr-input" name="depends_on_task_id" style="width:100%;">
+            <option value="0">— Nenhuma —</option>
+            <?php foreach ($allTasks as $at): ?>
+              <option value="<?= (int)$at['id'] ?>">#<?= (int)$at['id'] ?> <?= e($at['title']) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <div class="sr-form-group"><label class="sr-label">Workflow (opcional)</label>
+          <select class="sr-input" name="workflow_id" style="width:100%;">
+            <option value="0">— Nenhum workflow —</option>
+            <?php foreach ($taskWorkflows as $twf): ?>
+              <option value="<?= (int)$twf['id'] ?>">⚡ <?= e($twf['name']) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+      </div>
+      <div class="sr-form-group">
+        <label class="sr-label">Anexar documentos (opcional — salvos automaticamente em Documentos do site)</label>
+        <input class="sr-input" type="file" name="task_docs[]" multiple>
+      </div>
+    <?php };
+?>
+  <div class="pt-page-head">
+    <div><h1>Tarefas</h1><p class="pt-muted">Atividades por dia, pesquisa do grupo, esteira planejada/não planejada e criação de tarefas.</p></div>
+    <?php if ($canEdit): ?><button class="sr-btn sr-btn-primary" onclick="document.getElementById('dlgNewTask').showModal()">+ Nova tarefa</button><?php endif; ?>
+  </div>
+
+  <div class="pt-tabs">
+    <a class="pt-tab<?= $tab === 'list' ? ' on' : '' ?>" href="<?= e($url('tasks', ['tab' => 'list'])) ?>">📋 Lista <span class="pt-count"><?= count($allTasks) ?></span></a>
+    <a class="pt-tab<?= $tab === 'day' ? ' on' : '' ?>" href="<?= e($url('tasks', ['tab' => 'day'])) ?>">📅 Por Dia</a>
+    <a class="pt-tab<?= $tab === 'board' ? ' on' : '' ?>" href="<?= e($url('tasks', ['tab' => 'board'])) ?>">🚀 Esteira</a>
+    <a class="pt-tab<?= $tab === 'gantt' ? ' on' : '' ?>" href="<?= e($url('tasks', ['tab' => 'gantt'])) ?>">📊 Gantt</a>
+    <a class="pt-tab<?= $tab === 'network' ? ' on' : '' ?>" href="<?= e($url('tasks', ['tab' => 'network'])) ?>">🕸️ Rede</a>
+    <a class="pt-tab<?= $tab === 'resources' ? ' on' : '' ?>" href="<?= e($url('tasks', ['tab' => 'resources'])) ?>">👥 Recursos</a>
+    <?php if ($canEdit): ?>
+      <a class="pt-tab<?= $tab === 'new' ? ' on' : '' ?>" href="<?= e($url('tasks', ['tab' => 'new'])) ?>">➕ Criar</a>
+    <?php endif; ?>
+  </div>
+
+  <?php if ($tab !== 'new'): ?>
+  <section class="pt-panel" style="padding:14px 18px;">
+    <form method="get" class="pt-inline-form">
+      <input type="hidden" name="site" value="<?= e($portal['slug']) ?>">
+      <input type="hidden" name="p" value="tasks">
+      <input type="hidden" name="tab" value="<?= e($tab) ?>">
+      <input class="sr-input" name="q" value="<?= e($fQuery) ?>" placeholder="Pesquisar tarefa..." style="flex:1 1 180px;">
+      <select class="sr-input" name="assignee">
+        <option value="0">👥 Todo o grupo</option>
+        <?php foreach ($portalMembers as $pm): ?>
+          <option value="<?= (int)$pm['id'] ?>"<?= $fAssignee === (int)$pm['id'] ? ' selected' : '' ?>>👤 <?= e($pm['name']) ?></option>
+        <?php endforeach; ?>
+      </select>
+      <input class="sr-input" type="date" name="date" value="<?= e($fDate) ?>" title="Filtrar por data">
+      <select class="sr-input" name="status">
+        <option value="">Todos os status</option>
+        <?php foreach (PORTAL_TASK_STATUSES as $sk => $sv): ?>
+          <option value="<?= $sk ?>"<?= $fStatus === $sk ? ' selected' : '' ?>><?= e($sv) ?></option>
+        <?php endforeach; ?>
+      </select>
+      <select class="sr-input" name="planned">
+        <option value="">Planejadas e não planejadas</option>
+        <option value="1"<?= $fPlanned === '1' ? ' selected' : '' ?>>📅 Somente Planejadas</option>
+        <option value="0"<?= $fPlanned === '0' ? ' selected' : '' ?>>⚡ Somente Não Planejadas</option>
+      </select>
+      <button class="sr-btn sr-btn-primary sr-btn-sm">Filtrar</button>
+      <?php if ($fQuery !== '' || $fAssignee > 0 || $fDate !== '' || $fStatus !== '' || $fPlanned !== ''): ?>
+        <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('tasks', ['tab' => $tab])) ?>">Limpar</a>
+      <?php endif; ?>
+    </form>
+  </section>
+  <?php endif; ?>
+
+  <?php if ($tab === 'list'): ?>
+    <section class="pt-panel">
+      <?php if (!$tasks): ?><p class="pt-muted">Nenhuma tarefa encontrada com os filtros atuais.</p><?php endif; ?>
+      <?php foreach ($tasks as $t) $renderTaskCard($t); ?>
+    </section>
+
+  <?php elseif ($tab === 'day'):
+    $byDay = [];
+    foreach ($tasks as $t) {
+        $d = trim((string)($t['due_date'] ?? ''));
+        $key = $d !== '' ? $d : 'sem_data';
+        $byDay[$key][] = $t;
+    }
+    uksort($byDay, static function (string $a, string $b): int {
+        if ($a === 'sem_data') return 1;
+        if ($b === 'sem_data') return -1;
+        return strcmp($a, $b);
+    });
+    $today = date('Y-m-d');
+  ?>
+    <?php if (!$byDay): ?>
+      <section class="pt-panel"><p class="pt-muted">Nenhuma atividade encontrada para os filtros selecionados.</p></section>
+    <?php else: ?>
+      <?php foreach ($byDay as $dayKey => $dayTasks):
+        $dayLabel = $dayKey === 'sem_data'
+            ? 'Sem data definida'
+            : (date('d/m/Y', strtotime($dayKey)) . ($dayKey === $today ? ' · Hoje' : ''));
+      ?>
+        <section class="pt-panel">
+          <div class="pt-panel-head">
+            <h2>📅 <?= e($dayLabel) ?> <span class="pt-count"><?= count($dayTasks) ?></span></h2>
+          </div>
+          <?php foreach ($dayTasks as $t) $renderTaskCard($t); ?>
+        </section>
+      <?php endforeach; ?>
+    <?php endif; ?>
+
+  <?php elseif ($tab === 'board'):
+    $plannedTasks = array_values(array_filter($tasks, static fn($t) => !isset($t['is_planned']) || (int)$t['is_planned'] === 1));
+    $unplannedTasks = array_values(array_filter($tasks, static fn($t) => isset($t['is_planned']) && (int)$t['is_planned'] === 0));
+  ?>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px;align-items:start;">
+      <section class="pt-panel">
+        <div class="pt-panel-head">
+          <h2>📅 Esteira · Planejadas <span class="pt-count"><?= count($plannedTasks) ?></span></h2>
+        </div>
+        <?php if (!$plannedTasks): ?><p class="pt-muted">Nenhuma tarefa planejada.</p><?php endif; ?>
+        <?php foreach ($plannedTasks as $t) $renderTaskCard($t, true); ?>
+      </section>
+      <section class="pt-panel">
+        <div class="pt-panel-head">
+          <h2>⚡ Esteira · Não Planejadas <span class="pt-count"><?= count($unplannedTasks) ?></span></h2>
+        </div>
+        <?php if (!$unplannedTasks): ?><p class="pt-muted">Nenhuma tarefa não planejada.</p><?php endif; ?>
+        <?php foreach ($unplannedTasks as $t) $renderTaskCard($t, true); ?>
+      </section>
+    </div>
+
+  <?php elseif ($tab === 'gantt'):
+    portal_render_gantt($tasks, $portal, $csrf, $canEdit);
+  elseif ($tab === 'network'):
+    portal_render_network($tasks, $allTasks, $portal, $csrf, $canEdit, $hidden);
+  elseif ($tab === 'resources'):
+    portal_render_resources($tasks, $portalMembers);
+  elseif ($tab === 'new' && $canEdit): ?>
+    <section class="pt-panel" style="max-width:760px;">
+      <div class="pt-panel-head"><h2>➕ Criar Nova Tarefa</h2></div>
+      <form method="post" enctype="multipart/form-data">
+        <?= $hidden('create_task', ['tab' => 'list']) ?>
+        <?php $renderTaskFormFields($fDate); ?>
+        <div class="pt-dialog-actions" style="justify-content:flex-start;">
+          <button class="sr-btn sr-btn-primary">Criar Tarefa</button>
+        </div>
+      </form>
+    </section>
+  <?php endif; ?>
+
+  <?php if ($canEdit): ?>
+  <dialog id="dlgNewTask" class="pt-dialog">
+    <form method="post" enctype="multipart/form-data">
+      <?= $hidden('create_task', ['tab' => $tab === 'new' ? 'list' : $tab]) ?>
+      <h3>Nova Tarefa</h3>
+      <?php $renderTaskFormFields($fDate); ?>
+      <div class="pt-dialog-actions">
+        <button type="button" class="sr-btn sr-btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button>
+        <button class="sr-btn sr-btn-primary">Criar</button>
+      </div>
+    </form>
+  </dialog>
+  <?php endif; ?>
+
+<?php
+/* =====================================================================
+ * WORKFLOWS
+ * ===================================================================== */
+elseif ($page === 'workflows'):
+    $stWf = $pdo->prepare('SELECT w.*, l.name AS list_name FROM portal_workflows w LEFT JOIN portal_lists l ON l.id = w.trigger_list_id WHERE w.portal_id = ? ORDER BY w.id DESC');
+    $stWf->execute([$pid]);
+    $workflows = $stWf->fetchAll();
+    $stLists = $pdo->prepare('SELECT id, name FROM portal_lists WHERE portal_id = ? ORDER BY name');
+    $stLists->execute([$pid]);
+    $wfLists = $stLists->fetchAll();
+    $stLogs = $pdo->prepare('SELECT lg.*, wf.name AS wf_name FROM portal_workflow_logs lg JOIN portal_workflows wf ON wf.id = lg.workflow_id WHERE wf.portal_id = ? ORDER BY lg.id DESC LIMIT 20');
+    $stLogs->execute([$pid]);
+    $wfLogs = $stLogs->fetchAll();
+?>
+  <div class="pt-page-head">
+    <div><h1>Workflows</h1><p class="pt-muted">Automatize tarefas, notificações e envio de e-mails para o grupo do portal.</p></div>
+    <?php if ($canEdit): ?><button class="sr-btn sr-btn-primary" onclick="document.getElementById('dlgNewWf').showModal()">+ Novo workflow</button><?php endif; ?>
+  </div>
+
+  <section class="pt-panel">
+    <?php if (!$workflows): ?><p class="pt-muted">Nenhum workflow configurado ainda.</p><?php endif; ?>
+    <?php foreach ($workflows as $wf):
+      $cfg = json_decode((string)$wf['action_config_json'], true) ?: [];
+    ?>
+      <div class="pt-item">
+        <div class="pt-item-icon"><?= !empty($wf['active']) ? '⚡' : '⏸️' ?></div>
+        <div class="pt-item-main">
+          <div class="pt-item-title">
+            <?= e($wf['name']) ?>
+            <span class="sr-badge"><?= !empty($wf['active']) ? 'Ativo' : 'Pausado' ?></span>
+          </div>
+          <div class="pt-muted pt-small">
+            Gatilho: <strong><?= e(PORTAL_WORKFLOW_TRIGGERS[$wf['trigger_type']] ?? $wf['trigger_type']) ?></strong>
+            <?= $wf['list_name'] ? ' (' . e($wf['list_name']) . ')' : '' ?>
+            → Ação: <strong><?= e(PORTAL_WORKFLOW_ACTIONS[$wf['action_type']] ?? $wf['action_type']) ?></strong>
+            <?= $wf['last_run_at'] ? ' · Última execução: ' . e(portal_fmt_date($wf['last_run_at'])) : '' ?>
+          </div>
+        </div>
+        <?php if ($canEdit): ?>
+        <div class="pt-item-actions">
+          <form method="post"><?= $hidden('run_workflow', ['workflow_id' => $wf['id']]) ?><button class="sr-btn sr-btn-primary sr-btn-sm">▶ Executar</button></form>
+          <form method="post"><?= $hidden('toggle_workflow', ['workflow_id' => $wf['id']]) ?><button class="sr-btn sr-btn-secondary sr-btn-sm"><?= !empty($wf['active']) ? 'Pausar' : 'Ativar' ?></button></form>
+          <?php if ($canManage): ?>
+            <form method="post" onsubmit="return confirm('Excluir este workflow?')"><?= $hidden('delete_workflow', ['workflow_id' => $wf['id']]) ?><button class="sr-btn sr-btn-danger sr-btn-sm">✕</button></form>
+          <?php endif; ?>
+        </div>
+        <?php endif; ?>
+      </div>
+    <?php endforeach; ?>
+  </section>
+
+  <?php if ($wfLogs): ?>
+  <section class="pt-panel">
+    <div class="pt-panel-head"><h2>Histórico de execuções</h2></div>
+    <?php foreach ($wfLogs as $lg): ?>
+      <div class="pt-item">
+        <div class="pt-item-icon"><?= $lg['status'] === 'ok' ? '✅' : '⚠️' ?></div>
+        <div class="pt-item-main">
+          <div class="pt-item-title"><?= e($lg['wf_name']) ?></div>
+          <div class="pt-muted pt-small"><?= e((string)$lg['summary']) ?> · <?= e(portal_fmt_date($lg['created_at'])) ?></div>
+        </div>
+      </div>
+    <?php endforeach; ?>
+  </section>
+  <?php endif; ?>
+
+  <?php if ($canEdit): ?>
+  <dialog id="dlgNewWf" class="pt-dialog">
+    <form method="post">
+      <?= $hidden('create_workflow') ?>
+      <h3>Novo Workflow</h3>
+      <div class="sr-form-group"><label class="sr-label">Nome</label><input class="sr-input" name="name" required placeholder="Ex: Avisar grupo sobre novo item"></div>
+      <div class="sr-form-group"><label class="sr-label">Gatilho</label>
+        <select class="sr-input" name="trigger_type">
+          <?php foreach (PORTAL_WORKFLOW_TRIGGERS as $tk => $tv): ?>
+            <option value="<?= $tk ?>"><?= e($tv) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div class="sr-form-group"><label class="sr-label">Lista associada (opcional, para gatilhos de Lista)</label>
+        <select class="sr-input" name="trigger_list_id">
+          <option value="0">— Qualquer lista —</option>
+          <?php foreach ($wfLists as $wl): ?>
+            <option value="<?= (int)$wl['id'] ?>"><?= e($wl['name']) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div class="sr-form-group"><label class="sr-label">Ação</label>
+        <select class="sr-input" name="action_type">
+          <?php foreach (PORTAL_WORKFLOW_ACTIONS as $ak => $av): ?>
+            <option value="<?= $ak ?>"><?= e($av) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div class="sr-form-group"><label class="sr-label">E-mails (somente se escolher destinatários específicos)</label><input class="sr-input" name="email_to" placeholder="a@dominio.com, b@dominio.com"></div>
+      <div class="sr-form-group"><label class="sr-label">Assunto / Título</label><input class="sr-input" name="subject" placeholder="[{{portal}}] Atualização em {{lista}}"></div>
+      <div class="sr-form-group"><label class="sr-label">Mensagem (variáveis: {{portal}}, {{usuario}}, {{lista}}, {{item}}, {{tarefa}})</label><textarea class="sr-input" name="body" rows="3" placeholder="Olá grupo, {{usuario}} atualizou {{lista}}: {{item}}"></textarea></div>
+      <div class="pt-dialog-actions">
+        <button type="button" class="sr-btn sr-btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button>
+        <button class="sr-btn sr-btn-primary">Criar Workflow</button>
+      </div>
+    </form>
+  </dialog>
+  <?php endif; ?>
+
 <?php endif;
 
 portal_layout_end();

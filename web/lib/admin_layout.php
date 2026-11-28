@@ -167,23 +167,7 @@ function admin_layout_start(string $title, string $active, array $user, string $
         <span class="sr-brand-badge" style="background: rgba(0, 210, 255, 0.15); color: var(--primary); border: 1px solid rgba(0, 210, 255, 0.3);"><?= e($badge) ?></span>
       </div>
 
-      <div class="sr-nav-links">
-        <a href="<?= e(function_exists('portal_url') ? portal_url() : '../') ?>" class="sr-btn sr-btn-secondary sr-btn-sm">&larr; Portal Principal</a>
-        <a href="index.php" class="sr-btn sr-btn-secondary sr-btn-sm">Central de Salas</a>
-        <div class="sr-dropdown" id="adminDropdownContainer">
-          <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" onclick="toggleAdminDropdown(event)">
-            ⚙️ Administração <span style="font-size: 0.72rem; margin-left: 3px;">▼</span>
-          </button>
-          <div class="sr-dropdown-menu" id="adminDropdownMenu">
-            <?php admin_layout_dropdown_items($active); ?>
-          </div>
-        </div>
-        <div class="sr-user-pill">
-          <div class="sr-user-avatar"><?= e(strtoupper(substr((string)($user['name'] ?? 'A'), 0, 1))) ?></div>
-          <span><?= e((string)($user['name'] ?? 'Admin')) ?> (Admin)</span>
-        </div>
-        <a href="logout.php" class="sr-btn sr-btn-danger sr-btn-sm">Sair</a>
-      </div>
+      <?php render_unified_nav($user, $active); ?>
     </div>
   </header>
 

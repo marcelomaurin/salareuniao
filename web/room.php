@@ -1986,6 +1986,22 @@ if ($canAdmit && empty($runtimeState['active_presenter_key'])) {
 </style>
 <?= site_head_tags() ?></head>
 <body>
+  <div id="insecureHttpsBanner" style="display:none;background:rgba(239,68,68,0.18);border-bottom:1px solid rgba(239,68,68,0.45);color:#fecaca;padding:10px 18px;font-size:0.88rem;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;z-index:9999;">
+    <div>
+      <strong>⚠️ Site sem HTTPS:</strong> O navegador bloqueia câmera e microfone em conexões HTTP e <strong>não consegue realizar videochamada pelo browser</strong>. Utilize o <strong>Aplicativo Desktop</strong> para áudio e vídeo.
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <?php $deskUrl = trim((string)($config['desktop_update']['windows_url'] ?? '')); if ($deskUrl !== ''): ?>
+        <a href="<?= e($deskUrl) ?>" class="header-btn" style="background:rgba(239,68,68,0.3);border-color:rgba(239,68,68,0.6);color:#fff;text-decoration:none;">⬇ Baixar Aplicativo Desktop</a>
+      <?php endif; ?>
+      <button type="button" onclick="document.getElementById('insecureHttpsBanner').style.display='none'" style="background:transparent;border:1px solid rgba(254,202,202,0.4);color:#fecaca;border-radius:6px;padding:3px 8px;cursor:pointer;">✕</button>
+    </div>
+  </div>
+  <script>
+    if (!window.isSecureContext && location.protocol !== 'https:') {
+      document.getElementById('insecureHttpsBanner').style.display = 'flex';
+    }
+  </script>
 
   <!-- Top Navigation Bar - Microsoft Teams Style -->
   <header class="room-header">
@@ -2560,8 +2576,17 @@ if ($isLocalPresenter) {
   </script>
 
   <!-- Módulos JavaScript Especializados do Sala Reunião -->
+  <script>
+    window.MEETING_AUDIO_ONLY = <?= (($_GET['audio'] ?? '') === '1') ? 'true' : 'false' ?>;
+    if (window.MEETING_AUDIO_ONLY) {
+      var camEl = document.getElementById('cam'); if (camEl) camEl.style.display = 'none';
+      var mCamEl = document.getElementById('mobileCam'); if (mCamEl) mCamEl.style.display = 'none';
+      var scrEl = document.getElementById('screen'); if (scrEl) scrEl.style.display = 'none';
+      var stEl = document.getElementById('status'); if (stEl) stEl.textContent = '📞 Ligação telefônica (somente áudio)';
+    }
+  </script>
   <script src="assets/js/meeting/logger.js?v=20261003_40"></script>
-  <script src="assets/js/meeting/media.js?v=20261003_40"></script>
+  <script src="assets/js/meeting/media.js?v=20261128_01"></script>
   <script src="assets/js/meeting/bridge.js?v=20261003_40"></script>
   <script src="assets/js/meeting/signaling.js?v=20261003_40"></script>
   <script src="assets/js/meeting/webrtc.js?v=20261003_40"></script>

@@ -393,6 +393,9 @@ function smtp_builtin_send(array $s,string $to,string $subject,string $html,stri
         [$code,$resp]=$read();
         if($code!==220) throw new RuntimeException('Saudação inesperada do servidor: '.($resp?:'sem resposta'));
         $ehloName=preg_replace('/[^A-Za-z0-9.\-]/','',(string)($_SERVER['SERVER_NAME']??(gethostname()?:'')))?:'localhost';
+        // RFC 5321: endereço IP no EHLO vai entre colchetes (Gmail e outros recusam/penalizam IP sem colchetes)
+        if(filter_var($ehloName,FILTER_VALIDATE_IP)) $ehloName='['.$ehloName.']';
+        elseif(!str_contains($ehloName,'.')) $ehloName='localhost.localdomain';
         [,$caps]=$cmd('EHLO '.$ehloName,[250]);
 
         if($s['encryption']==='tls'){
@@ -433,7 +436,15 @@ function smtp_builtin_send(array $s,string $to,string $subject,string $html,stri
         fclose($fp);
         return true;
     }catch(Throwable $e){
-        mail_set_last_error($e->getMessage());
+        $msg=$e->getMessage();
+        if(str_starts_with($msg,'Autenticação')){
+            if(stripos($host,'gmail.com')!==false||stripos($host,'googlemail.com')!==false){
+                $msg.=' — No Gmail, use uma senha de app (conta com verificação em duas etapas), não a senha normal da conta.';
+            }elseif(stripos($host,'hostinger')!==false){
+                $msg.=' — Na Hostinger, use o e-mail completo como usuário e a senha dessa caixa de e-mail (hPanel → E-mails).';
+            }
+        }
+        mail_set_last_error($msg);
         @fwrite($fp,"QUIT\r\n");
         @fclose($fp);
         return false;
