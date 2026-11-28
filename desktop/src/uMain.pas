@@ -14,6 +14,7 @@ type
 
   TListEntry = record
     Kind: TListEntryKind;
+    GroupKey: string;
     GroupTitle: string;
     PortalSlug: string;
     PortalPage: string;
@@ -94,15 +95,21 @@ type
     procedure TrayIcon1DblClick(Sender: TObject);
   private
     FEntries: array of TListEntry;
+    FCollapsedGroups: TStringList;
     FUserStatusColor: TColor;
     FForceExit: Boolean;
     FLastUnreadIds: array of Integer;
     FLastUnreadCounts: array of Integer;
     FSip: TSipClientManager;
+    function IsGroupCollapsed(const AKey: string): Boolean;
+    function GroupArrow(const AKey: string): string;
+    procedure ToggleGroupCollapsed(const AKey: string);
     procedure OnSipStatus(const AStatusText: string);
     function GetPrevUnread(AUserId: Integer): Integer;
     procedure SyncUnreadSnapshot(ANotify: Boolean);
     procedure OpenSelectedRoom;
+    procedure OpenChatWithPeer(const APeer: TUserContact);
+    procedure OpenChatByUserId(APeerId: Integer);
     procedure StartCallWithPeer(const APeer: TUserContact; AVideoCall: Boolean);
     procedure StartUserCall(AVideoCall: Boolean);
     procedure RestoreFromTray;
@@ -110,6 +117,7 @@ type
     procedure LoadRoomsFromServer;
   public
     LoggedOutByUser: Boolean;
+    destructor Destroy; override;
   end;
 
 var
@@ -123,6 +131,9 @@ implementation
 
 procedure TFormMain.FormCreate(Sender: TObject);
 begin
+  FCollapsedGroups := TStringList.Create;
+  FCollapsedGroups.Sorted := True;
+  FCollapsedGroups.Duplicates := dupIgnore;
   LoggedOutByUser := False;
   FForceExit := False;
   FUserStatusColor := ICQ_GREEN;
@@ -140,6 +151,40 @@ begin
   end;
   TrayIcon1.Hint := 'Sala Reunião';
   TrayIcon1.Visible := True;
+end;
+
+destructor TFormMain.Destroy;
+begin
+  FreeAndNil(FCollapsedGroups);
+  FreeAndNil(FSip);
+  inherited Destroy;
+end;
+
+function TFormMain.IsGroupCollapsed(const AKey: string): Boolean;
+begin
+  Result := (FCollapsedGroups <> nil) and (AKey <> '') and (FCollapsedGroups.IndexOf(AKey) >= 0);
+end;
+
+function TFormMain.GroupArrow(const AKey: string): string;
+begin
+  if IsGroupCollapsed(AKey) then
+    Result := '▶ '
+  else
+    Result := '▼ ';
+end;
+
+procedure TFormMain.ToggleGroupCollapsed(const AKey: string);
+var
+  Idx: Integer;
+begin
+  if (FCollapsedGroups = nil) or (AKey = '') then
+    Exit;
+  Idx := FCollapsedGroups.IndexOf(AKey);
+  if Idx >= 0 then
+    FCollapsedGroups.Delete(Idx)
+  else
+    FCollapsedGroups.Add(AKey);
+  RebuildRoomList;
 end;
 
 procedure TFormMain.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
@@ -288,7 +333,8 @@ begin
       begin
         ShowMessagePopup('Nova mensagem · ' + ApiClient.Users[I].Name,
           Format('%s enviou %d nova(s) mensagem(ns)!',
-          [ApiClient.Users[I].Name, ApiClient.Users[I].UnreadCount]));
+          [ApiClient.Users[I].Name, ApiClient.Users[I].UnreadCount]),
+          ApiClient.Users[I].Id, @OpenChatByUserId);
       end;
     end;
   end;
@@ -383,7 +429,7 @@ var
   UsersArr: array of TUserContact;
   I: Integer;
 
-  procedure AddGroup(const ATitle: string; const AItems: array of TRoomItem);
+  procedure AddGroup(const AKey, ATitle: string; const AItems: array of TRoomItem);
   var
     Idx, K: Integer;
   begin
@@ -392,9 +438,13 @@ var
     Idx := Length(FEntries);
     SetLength(FEntries, Idx + 1);
     FEntries[Idx].Kind := lekGroupHeader;
+    FEntries[Idx].GroupKey := AKey;
     FEntries[Idx].Indent := 0;
-    FEntries[Idx].GroupTitle := Format('%s (%d)', [ATitle, Length(AItems)]);
+    FEntries[Idx].GroupTitle := Format('%s%s (%d)', [GroupArrow(AKey), ATitle, Length(AItems)]);
     LstRooms.Items.Add(FEntries[Idx].GroupTitle);
+
+    if IsGroupCollapsed(AKey) then
+      Exit;
 
     for K := 0 to High(AItems) do
     begin
@@ -407,7 +457,7 @@ var
     end;
   end;
 
-  procedure AddUserGroup(const ATitle: string; const AUsers: array of TUserContact);
+  procedure AddUserGroup(const AKey, ATitle: string; const AUsers: array of TUserContact);
   var
     Idx, K: Integer;
   begin
@@ -416,9 +466,13 @@ var
     Idx := Length(FEntries);
     SetLength(FEntries, Idx + 1);
     FEntries[Idx].Kind := lekGroupHeader;
+    FEntries[Idx].GroupKey := AKey;
     FEntries[Idx].Indent := 0;
-    FEntries[Idx].GroupTitle := Format('%s (%d)', [ATitle, Length(AUsers)]);
+    FEntries[Idx].GroupTitle := Format('%s%s (%d)', [GroupArrow(AKey), ATitle, Length(AUsers)]);
     LstRooms.Items.Add(FEntries[Idx].GroupTitle);
+
+    if IsGroupCollapsed(AKey) then
+      Exit;
 
     for K := 0 to High(AUsers) do
     begin
@@ -477,20 +531,28 @@ var
         Idx := Length(FEntries);
         SetLength(FEntries, Idx + 1);
         FEntries[Idx].Kind := lekGroupHeader;
+        FEntries[Idx].GroupKey := 'portals';
         FEntries[Idx].Indent := 0;
-        FEntries[Idx].GroupTitle := '▼ Portais (0)';
+        FEntries[Idx].GroupTitle := GroupArrow('portals') + 'Portais (0)';
         LstRooms.Items.Add(FEntries[Idx].GroupTitle);
       end;
 
       Inc(VisiblePortals);
+      if IsGroupCollapsed('portals') then
+        Continue;
+
       Idx := Length(FEntries);
       SetLength(FEntries, Idx + 1);
       FEntries[Idx].Kind := lekPortalHeader;
+      FEntries[Idx].GroupKey := 'portal:' + PSlug;
       FEntries[Idx].Indent := 1;
       FEntries[Idx].PortalSlug := PSlug;
-      FEntries[Idx].GroupTitle := Format('▼ %s (%d)',
-        [ApiClient.Sites[SIdx].Name, Length(SiteParticipants)]);
+      FEntries[Idx].GroupTitle := Format('%s%s (%d)',
+        [GroupArrow('portal:' + PSlug), ApiClient.Sites[SIdx].Name, Length(SiteParticipants)]);
       LstRooms.Items.Add(FEntries[Idx].GroupTitle);
+
+      if IsGroupCollapsed('portal:' + PSlug) then
+        Continue;
 
       if PortalMatched then
       begin
@@ -526,13 +588,14 @@ var
       Idx := Length(FEntries);
       SetLength(FEntries, Idx + 1);
       FEntries[Idx].Kind := lekGroupHeader;
+      FEntries[Idx].GroupKey := 'portals';
       FEntries[Idx].Indent := 0;
-      FEntries[Idx].GroupTitle := '▼ Portais (0)';
+      FEntries[Idx].GroupTitle := GroupArrow('portals') + 'Portais (0)';
       LstRooms.Items.Add(FEntries[Idx].GroupTitle);
     end
     else if VisiblePortals > 0 then
     begin
-      FEntries[PortalHeaderIdx].GroupTitle := Format('▼ Portais (%d)', [VisiblePortals]);
+      FEntries[PortalHeaderIdx].GroupTitle := Format('%sPortais (%d)', [GroupArrow('portals'), VisiblePortals]);
       LstRooms.Items[PortalHeaderIdx] := FEntries[PortalHeaderIdx].GroupTitle;
     end;
   end;
@@ -558,12 +621,16 @@ var
         Idx := Length(FEntries);
         SetLength(FEntries, Idx + 1);
         FEntries[Idx].Kind := lekGroupHeader;
+        FEntries[Idx].GroupKey := 'tasks';
         FEntries[Idx].Indent := 0;
-        FEntries[Idx].GroupTitle := '▼ Tarefas (0)';
+        FEntries[Idx].GroupTitle := GroupArrow('tasks') + 'Tarefas (0)';
         LstRooms.Items.Add(FEntries[Idx].GroupTitle);
       end;
 
       Inc(MatchCount);
+      if IsGroupCollapsed('tasks') then
+        Continue;
+
       Idx := Length(FEntries);
       SetLength(FEntries, Idx + 1);
       FEntries[Idx].Kind := lekTask;
@@ -577,13 +644,14 @@ var
       Idx := Length(FEntries);
       SetLength(FEntries, Idx + 1);
       FEntries[Idx].Kind := lekGroupHeader;
+      FEntries[Idx].GroupKey := 'tasks';
       FEntries[Idx].Indent := 0;
-      FEntries[Idx].GroupTitle := '▼ Tarefas (0)';
+      FEntries[Idx].GroupTitle := GroupArrow('tasks') + 'Tarefas (0)';
       LstRooms.Items.Add(FEntries[Idx].GroupTitle);
     end
     else if MatchCount > 0 then
     begin
-      FEntries[HeaderIdx].GroupTitle := Format('▼ Tarefas (%d)', [MatchCount]);
+      FEntries[HeaderIdx].GroupTitle := Format('%sTarefas (%d)', [GroupArrow('tasks'), MatchCount]);
       LstRooms.Items[HeaderIdx] := FEntries[HeaderIdx].GroupTitle;
     end;
   end;
@@ -641,12 +709,12 @@ begin
   try
     LstRooms.Items.Clear;
     SetLength(FEntries, 0);
-    AddGroup('▼ Salas Abertas', OpenArr);
-    AddGroup('▼ Salas de Reunião', SchedArr);
-    AddGroup('▼ Encerradas', ClosedArr);
+    AddGroup('rooms_open', 'Salas Abertas', OpenArr);
+    AddGroup('rooms_sched', 'Salas de Reunião', SchedArr);
+    AddGroup('rooms_closed', 'Encerradas', ClosedArr);
     AddPortalsGroup;
     AddTasksGroup;
-    AddUserGroup('▼ Usuários / Chat', UsersArr);
+    AddUserGroup('users', 'Usuários / Chat', UsersArr);
   finally
     LstRooms.Items.EndUpdate;
   end;
@@ -842,11 +910,6 @@ begin
     MiUserChatClick(Sender)
   else if FEntries[Idx].Kind = lekRoom then
     OpenSelectedRoom
-  else if FEntries[Idx].Kind = lekPortalHeader then
-  begin
-    if FEntries[Idx].PortalSlug <> '' then
-      OpenURL(ApiClient.BaseUrl + '/portal_view.php?site=' + FEntries[Idx].PortalSlug);
-  end
   else if FEntries[Idx].Kind = lekPortalLink then
   begin
     if FEntries[Idx].PortalSlug <> '' then
@@ -865,6 +928,18 @@ var
   Idx: Integer;
   IsRoom, IsUser: Boolean;
 begin
+  if Button = mbLeft then
+  begin
+    Idx := LstRooms.ItemAtPos(Point(X, Y), True);
+    if (Idx >= 0) and (Idx < Length(FEntries)) and
+       (FEntries[Idx].Kind in [lekGroupHeader, lekPortalHeader]) and
+       (FEntries[Idx].GroupKey <> '') then
+    begin
+      ToggleGroupCollapsed(FEntries[Idx].GroupKey);
+      Exit;
+    end;
+  end;
+
   if Button = mbRight then
   begin
     Idx := LstRooms.ItemAtPos(Point(X, Y), True);
@@ -1004,10 +1079,39 @@ begin
   StartUserCall(False);
 end;
 
+procedure TFormMain.OpenChatWithPeer(const APeer: TUserContact);
+var
+  ChatForm: TFormDirectChat;
+begin
+  RestoreFromTray;
+  ChatForm := TFormDirectChat.Create(Self);
+  try
+    ChatForm.SetPeer(APeer);
+    ChatForm.OnCallRequested := @StartCallWithPeer;
+    ChatForm.ShowModal;
+  finally
+    ChatForm.Free;
+  end;
+  LoadRoomsFromServer;
+end;
+
+procedure TFormMain.OpenChatByUserId(APeerId: Integer);
+var
+  I: Integer;
+begin
+  for I := 0 to High(ApiClient.Users) do
+  begin
+    if ApiClient.Users[I].Id = APeerId then
+    begin
+      OpenChatWithPeer(ApiClient.Users[I]);
+      Exit;
+    end;
+  end;
+end;
+
 procedure TFormMain.MiUserChatClick(Sender: TObject);
 var
   Idx: Integer;
-  ChatForm: TFormDirectChat;
 begin
   Idx := LstRooms.ItemIndex;
   if (Idx < 0) or (Idx >= Length(FEntries)) then
@@ -1015,15 +1119,7 @@ begin
   if FEntries[Idx].Kind <> lekUser then
     Exit;
 
-  ChatForm := TFormDirectChat.Create(Self);
-  try
-    ChatForm.SetPeer(FEntries[Idx].User);
-    ChatForm.OnCallRequested := @StartCallWithPeer;
-    ChatForm.ShowModal;
-  finally
-    ChatForm.Free;
-  end;
-  LoadRoomsFromServer;
+  OpenChatWithPeer(FEntries[Idx].User);
 end;
 
 procedure TFormMain.MiRoomOpenClick(Sender: TObject);
