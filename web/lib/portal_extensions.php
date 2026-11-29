@@ -475,8 +475,8 @@ function portal_attach_files_to_task(PDO $pdo, int $pid, int $taskId, array $use
     $stDoc = $pdo->prepare('INSERT INTO portal_documents (library_id, folder_id, original_name, stored_name, file_size, mime_type, uploaded_by) VALUES (?, NULL, ?, ?, ?, ?, ?)');
     $stLink = $pdo->prepare('INSERT INTO portal_task_documents (task_id, document_id) VALUES (?, ?)');
     foreach ($valid as $f) {
-        $stored = portal_store_upload($pid, $f);
-        $stDoc->execute([$libId, $stored['name'], $stored['stored'], $stored['size'], $stored['mime'], $user['id']]);
+        [$stored, $mime, $size] = portal_store_document($pdo, $libId, $f);
+        $stDoc->execute([$libId, portal_clean_name((string)$f['name'], 255) ?: 'arquivo', $stored, $size, $mime, $user['id']]);
         $docId = portal_last_id($pdo, 'portal_documents');
         $stLink->execute([$taskId, $docId]);
         $attached++;

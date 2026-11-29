@@ -219,6 +219,8 @@ if ($action === 'delete') {
     if ($id <= 0) {
         api_json(['ok' => false, 'error' => 'ID invalido'], 400);
     }
+    require_once __DIR__ . '/../../lib/docstore.php';
+    docstore_delete_portal($pdo, $id);
     $pdo->prepare("DELETE FROM portal_members WHERE portal_id = :id")->execute([':id' => $id]);
     $pdo->prepare("DELETE FROM portals WHERE id = :id")->execute([':id' => $id]);
     api_json(['ok' => true]);

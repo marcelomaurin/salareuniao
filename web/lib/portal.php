@@ -481,6 +481,48 @@ function portal_store_upload(int $portalId, array $file): array {
     return [$stored, substr($mime, 0, 120), (int)filesize($dest)];
 }
 
+/**
+ * Grava um documento da biblioteca no padrão do componente TAI_DOCFILESMANAGER
+ * (storage/docs/<grupo do site>/<subgrupo da biblioteca>/<nome real>).
+ * Retorna [stored_name, mime, size]; stored_name é o nome real no subgrupo.
+ */
+function portal_store_document(PDO $pdo, int $libraryId, array $file): array {
+    require_once __DIR__ . '/docstore.php';
+    if ((int)$file['error'] !== UPLOAD_ERR_OK) {
+        throw new RuntimeException('Falha no envio de "' . $file['name'] . '" (código ' . (int)$file['error'] . ').');
+    }
+    if ((int)$file['size'] > portal_max_upload_bytes()) {
+        throw new RuntimeException('"' . $file['name'] . '" excede o tamanho máximo permitido.');
+    }
+    $loc = docstore_library_location($pdo, $libraryId);
+    $stored = docstore_put($loc, (string)$file['tmp_name'], (string)$file['name'], true);
+    $dest = docstore_path($loc, $stored);
+    $mime = 'application/octet-stream';
+    if ($dest !== '' && function_exists('finfo_open')) {
+        $fi = finfo_open(FILEINFO_MIME_TYPE);
+        $det = $fi ? finfo_file($fi, $dest) : false;
+        if ($det) $mime = (string)$det;
+    }
+    return [$stored, substr($mime, 0, 120), $dest !== '' ? (int)filesize($dest) : 0];
+}
+
+/** Caminho do documento da biblioteca (padrão novo ou formato antigo); '' se não existir. */
+function portal_document_path(PDO $pdo, int $libraryId, int $portalId, string $stored): string {
+    require_once __DIR__ . '/docstore.php';
+    try {
+        return docstore_library_file_path($pdo, $libraryId, $portalId, $stored);
+    } catch (Throwable $e) {
+        return '';
+    }
+}
+
+/** Apaga o documento da biblioteca do disco (padrão novo e formato antigo). */
+function portal_delete_document(PDO $pdo, int $libraryId, int $portalId, string $stored): void {
+    require_once __DIR__ . '/docstore.php';
+    try { docstore_delete(docstore_library_location($pdo, $libraryId), $stored); } catch (Throwable $e) {}
+    portal_delete_stored($portalId, $stored);
+}
+
 function portal_delete_stored(int $portalId, ?string $stored): void {
     if (!$stored || !preg_match('/^[a-f0-9]{32}(\.[a-z0-9]{1,10})?\.bin$/', $stored)) return;
     @unlink(portal_storage_dir($portalId) . '/' . $stored);
@@ -520,10 +562,10 @@ function portal_delete_folder_tree(PDO $pdo, int $portalId, int $folderId): void
     foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $child) {
         portal_delete_folder_tree($pdo, $portalId, (int)$child);
     }
-    $st = $pdo->prepare('SELECT stored_name FROM portal_documents WHERE folder_id = ?');
+    $st = $pdo->prepare('SELECT library_id, stored_name FROM portal_documents WHERE folder_id = ?');
     $st->execute([$folderId]);
-    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $stored) {
-        portal_delete_stored($portalId, (string)$stored);
+    foreach ($st->fetchAll() as $d) {
+        portal_delete_document($pdo, (int)$d['library_id'], $portalId, (string)$d['stored_name']);
     }
     $pdo->prepare('DELETE FROM portal_documents WHERE folder_id = ?')->execute([$folderId]);
     $pdo->prepare('DELETE FROM portal_folders WHERE id = ?')->execute([$folderId]);
