@@ -7,10 +7,14 @@ paginas (organizador e convidado) e exercita: sala de espera, aceitar,
 levantar a mao, dar a palavra, transmissao real do MediaRecorder ate o <video>
 do organizador, chat, troca de resolucao e retirada.
 
-Pre-requisitos: pip install playwright websockets; MariaDB com o banco de
-teste preparado (tests/integration/seed_mysql.sql) e config.php do site
-apontando para ele. Uso:
-  python3 tests/e2e/test_browser.py --bin ./bcastd --db salareuniao_test
+Pre-requisitos: pip install playwright websockets; MariaDB com o banco
+preparado (sql/schema.sql, migracoes sql/0*.sql e
+tests/integration/seed_mysql.sql), usuario do site com acesso a ele e o
+usuario salareuniao_bcast (README). O teste gera a propria configuracao do
+site (SALA_CONFIG_FILE, aceita so pelo php -S) e nao mexe no web/config.php.
+Uso:
+  python3 tests/e2e/test_browser.py --bin ./bcastd --db salareuniao \
+      --site-user salareuniao --site-pass teste
 """
 import argparse
 import os
@@ -24,7 +28,7 @@ from playwright.sync_api import sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BROADCAST = os.path.abspath(os.path.join(HERE, "..", ".."))
-SITE = os.path.abspath(os.path.join(BROADCAST, ".."))
+SITE = os.path.abspath(os.path.join(BROADCAST, "..", "..", "web"))
 OK, BAD = [], []
 
 
@@ -60,7 +64,10 @@ def video_state(page, sel):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(BROADCAST, "bcastd"))
-    ap.add_argument("--db", default="salareuniao_test")
+    ap.add_argument("--db", default="salareuniao")
+    ap.add_argument("--site-user", default="salareuniao")
+    ap.add_argument("--site-pass", default="teste")
+    ap.add_argument("--bcast-pass", default="teste")
     a = ap.parse_args()
 
     php_port, bc_port = free_port(), free_port()
@@ -71,9 +78,22 @@ def main():
         f.write("\n".join([
             "listen_addr = 127.0.0.1", "listen_port = %d" % bc_port, "io_threads = 2",
             "allowed_origin = %s" % origin, "trust_proxy = 0",
-            "db_name = %s" % a.db, "db_user = salareuniao_bcast", "db_pass = teste", "db_host = 127.0.0.1",
+            "db_name = %s" % a.db, "db_user = salareuniao_bcast", "db_pass = %s" % a.bcast_pass, "db_host = 127.0.0.1",
             "log_level = info", "log_file = %s" % os.path.join(tmp, "bc.log"), ""]))
-    env = dict(os.environ, BC_E2E_WS="ws://127.0.0.1:%d/salareuniao/broadcast" % bc_port)
+    site_conf = os.path.join(tmp, "config.php")
+    with open(site_conf, "w") as f:
+        f.write("""<?php
+$c = require %r;
+$c['db'] = ['driver' => 'mysql', 'host' => '127.0.0.1', 'port' => 3306, 'name' => %r,
+            'user' => %r, 'pass' => %r, 'charset' => 'utf8mb4'];
+$c['app']['base_url'] = %r;
+$c['media']['transport'] = 'broadcast';
+$c['broadcast'] = ['enabled' => true, 'public_url' => %r,
+                   'internal_host' => '127.0.0.1', 'internal_port' => %d, 'chunk_ms' => 250];
+return $c;
+""" % (os.path.join(SITE, "config.example.php"), a.db, a.site_user, a.site_pass, origin,
+       "ws://127.0.0.1:%d/salareuniao/broadcast" % bc_port, bc_port))
+    env = dict(os.environ, SALA_CONFIG_FILE=site_conf)
     bc = subprocess.Popen([a.bin, "-c", conf])
     php = subprocess.Popen(["php", "-S", "127.0.0.1:%d" % php_port, "-t", SITE], env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
