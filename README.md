@@ -61,6 +61,65 @@ mysql -u root -p < sql/002_presence.sql
 
 HTTPS é necessário para câmera, microfone e compartilhamento de tela fora de `localhost`.
 
+## Certificado HTTPS (Let's Encrypt) pela tela de configuração
+
+Sem HTTPS o navegador bloqueia câmera e microfone, e o broadcast (`wss://`)
+não conecta. O certificado gratuito do Let's Encrypt pode ser emitido e
+renovado em **Configurações › Certificado (HTTPS)** (`admin_system.php?tipo=certificado`).
+
+### 1. Preparar o servidor (uma vez, como root)
+
+```
+sudo bash linuxsrv/ssl/instalar.sh www-data
+```
+
+Troque `www-data` pelo usuário com que o PHP roda (`apache`, `nginx`...).
+O instalador instala o `certbot` (e o módulo do Apache ou do Nginx, se
+houver), copia o auxiliar `salareuniao-ssl` para `/usr/local/sbin/` e cria
+`/etc/sudoers.d/salareuniao-ssl`, que libera **só** esse auxiliar para o
+usuário do PHP. O PHP nunca roda o certbot diretamente.
+
+### 2. Conferir os requisitos
+
+- o domínio aponta (DNS) para este servidor;
+- a porta 80 está aberta para a internet (o Let's Encrypt valida por
+  `http://<domínio>/.well-known/acme-challenge/`);
+- o Apache ou o Nginx atende esse domínio (ou use "Só emitir", com a pasta
+  pública dentro de `/var/www`).
+
+A aba mostra cada requisito como OK ou PENDENTE e deixa os botões desligados
+enquanto faltar algum.
+
+### 3. Emitir pela tela
+
+1. Preencha o domínio (só o nome, sem `http://`), marque se inclui `www.` e
+   informe o e-mail (o Let's Encrypt avisa nele se a renovação falhar).
+2. Escolha o servidor web: **Apache** ou **Nginx** emitem, instalam no site e
+   redirecionam `http` para `https`; **Só emitir** grava em
+   `/etc/letsencrypt/live/<domínio>/` e você configura o servidor.
+3. Clique em **Testar (sem emitir)**. O teste usa o ambiente de homologação
+   do Let's Encrypt e não conta no limite semanal de emissões.
+4. Com o teste aprovado, clique em **Emitir certificado**.
+
+A saída do certbot aparece na própria tela.
+
+### 4. Depois de emitir
+
+No `config.php`:
+
+- `app.base_url` passa a começar com `https://`;
+- `broadcast.public_url` passa a começar com `wss://`.
+
+A renovação automática é feita pelo `certbot.timer` do sistema; a aba mostra
+se está ativa e tem o botão **Renovar agora**.
+
+### Hospedagem compartilhada
+
+Sem acesso root não há `sudo` nem `certbot`, e a aba mostra os requisitos
+pendentes. Nesse caso, ative o SSL gratuito pelo painel da hospedagem.
+
+Detalhes do auxiliar e do sudoers: `linuxsrv/ssl/README.md`.
+
 ## P2P e NAT
 
 O PHP não transmite vídeo. Ele faz autenticação, controle de sala e sinalização.
