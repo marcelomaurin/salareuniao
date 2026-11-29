@@ -90,3 +90,107 @@ function broadcast_health(array $config): array {
     }
     return $out;
 }
+
+/**
+ * Teste real do protocolo v1 do bcastd (docs/PROTOCOL.md), feito pelo próprio
+ * servidor PHP em 127.0.0.1. Abre um WebSocket como um navegador faria e confere
+ * as respostas que o bcastd de fato envia:
+ *   ping                      -> pong
+ *   v = 2                     -> error protocol_version
+ *   comando antes do hello    -> error not_authenticated
+ *   hello com sala inexistente-> error room_not_found (passa pelo banco)
+ * Devolve uma lista no formato [nome, ok, detalhe] de admin_render_checks().
+ */
+function broadcast_protocol_probe(array $config): array {
+    $b = broadcast_config($config);
+    $checks = [];
+    $host = parse_url($b['public_url'], PHP_URL_HOST);
+    $origin = $host ? 'https://' . $host : (string)($config['app']['base_url'] ?? '');
+    $origin = rtrim((string)preg_replace('#^(https?://[^/]+).*$#', '$1', $origin), '/');
+
+    $errno = 0;
+    $errstr = '';
+    $fp = @fsockopen($b['internal_host'], $b['internal_port'], $errno, $errstr, 2.0);
+    if (!$fp) {
+        return [['Protocolo: conexão', false, 'sem conexão com ' . $b['internal_host'] . ':' . $b['internal_port'] . ($errstr !== '' ? ' (' . $errstr . ')' : '')]];
+    }
+    stream_set_timeout($fp, 3);
+
+    $key = base64_encode(random_bytes(16));
+    fwrite($fp, "GET /salareuniao/broadcast HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        . "Sec-WebSocket-Key: {$key}\r\nSec-WebSocket-Version: 13\r\nOrigin: {$origin}\r\n\r\n");
+    $head = '';
+    while (!str_contains($head, "\r\n\r\n")) {
+        $c = fread($fp, 1);
+        if ($c === '' || $c === false) break;
+        $head .= $c;
+        if (strlen($head) > 8192) break;
+    }
+    $expect = base64_encode(sha1($key . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
+    $upgraded = str_contains($head, ' 101 ') && stripos($head, 'Sec-WebSocket-Accept: ' . $expect) !== false;
+    if (!$upgraded) {
+        fclose($fp);
+        $line = strtok($head, "\r\n") ?: 'sem resposta';
+        $hint = str_contains($head, ' 403 ') ? ' · confira allowed_origin = ' . $origin . ' no broadcast.conf' : '';
+        return [['Protocolo: abertura do WebSocket', false, $line . $hint]];
+    }
+    $checks[] = ['Protocolo: abertura do WebSocket', true, 'RFC 6455 aceito (origem ' . $origin . ')'];
+
+    $send = static function (array $msg) use ($fp): void {
+        $data = json_encode($msg, JSON_UNESCAPED_UNICODE);
+        $len = strlen($data);
+        $mask = random_bytes(4);
+        $hdr = chr(0x81) . ($len < 126 ? chr(0x80 | $len) : chr(0x80 | 126) . pack('n', $len));
+        $masked = '';
+        for ($i = 0; $i < $len; $i++) $masked .= $data[$i] ^ $mask[$i % 4];
+        fwrite($fp, $hdr . $mask . $masked);
+    };
+    $readExact = static function (int $n) use ($fp): ?string {
+        $buf = '';
+        while (strlen($buf) < $n) {
+            $chunk = fread($fp, $n - strlen($buf));
+            if ($chunk === '' || $chunk === false) return null;
+            $buf .= $chunk;
+        }
+        return $buf;
+    };
+    /** Lê o próximo quadro de texto JSON (ignora outros); null se fechou ou esgotou o tempo. */
+    $recv = static function () use ($readExact): ?array {
+        for ($tries = 0; $tries < 10; $tries++) {
+            $h = $readExact(2);
+            if ($h === null) return null;
+            $op = ord($h[0]) & 0x0F;
+            $len = ord($h[1]) & 0x7F;
+            if ($len === 126) { $x = $readExact(2); if ($x === null) return null; $len = unpack('n', $x)[1]; }
+            elseif ($len === 127) { $x = $readExact(8); if ($x === null) return null; $len = unpack('J', $x)[1]; }
+            $payload = $len > 0 ? $readExact($len) : '';
+            if ($payload === null) return null;
+            if ($op === 0x8) return null;
+            if ($op === 0x1) { $j = json_decode($payload, true); if (is_array($j)) return $j; }
+        }
+        return null;
+    };
+    $describe = static fn(?array $m): string => $m === null ? 'sem resposta'
+        : ('recebido ' . ($m['t'] ?? '?') . (isset($m['code']) ? ' ' . $m['code'] : ''));
+
+    $send(['v' => 1, 't' => 'ping']);
+    $m = $recv();
+    $checks[] = ['Protocolo: ping → pong', ($m['t'] ?? '') === 'pong', $describe($m)];
+
+    $send(['v' => 2, 't' => 'ping']);
+    $m = $recv();
+    $checks[] = ['Protocolo: versão diferente de 1 recusada', ($m['t'] ?? '') === 'error' && ($m['code'] ?? '') === 'protocol_version', $describe($m)];
+
+    $send(['v' => 1, 't' => 'chat.send', 'text' => 'teste']);
+    $m = $recv();
+    $checks[] = ['Protocolo: comando antes do hello recusado', ($m['t'] ?? '') === 'error' && ($m['code'] ?? '') === 'not_authenticated', $describe($m)];
+
+    $send(['v' => 1, 't' => 'hello', 'room_token' => str_repeat('0', 64), 'name' => 'Teste do painel', 'client' => 'admin']);
+    $m = $recv();
+    $code = (string)($m['code'] ?? '');
+    $checks[] = ['Protocolo: hello passa pelo banco', ($m['t'] ?? '') === 'error' && $code === 'room_not_found',
+        $code === 'service_unavailable' ? 'o bcastd não conseguiu consultar o banco (service_unavailable)' : $describe($m)];
+
+    fclose($fp);
+    return $checks;
+}

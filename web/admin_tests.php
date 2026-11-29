@@ -6,6 +6,7 @@ if (is_file(__DIR__.'/lib/mail_admin.php')) require_once __DIR__.'/lib/mail_admi
 require_once __DIR__.'/lib/admin_layout.php';
 require_once __DIR__.'/lib/admin_checks.php';
 require_once __DIR__.'/lib/test_call.php';
+require_once __DIR__.'/lib/broadcast.php';
 $admin = require_admin();
 
 $results = [];      // por teste: ['ok'=>bool,'msg'=>string,'checks'=>[]]
@@ -43,9 +44,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ? ['ok' => true, 'msg' => 'Conexão OK. Resposta do Doctor: '.$r['content']]
                 : ['ok' => false, 'msg' => 'Falha ao testar o Doctor: '.$r['error']];
         } elseif ($action === 'test_broadcast') {
-            $c = admin_broadcast_checks($config);
-            $ok = true; foreach ($c as $x) $ok = $ok && $x[1];
-            $results['broadcast'] = ['ok' => $ok, 'msg' => $ok ? 'Serviço de mídia respondeu.' : 'Há itens pendentes no serviço de mídia.', 'checks' => $c];
+            $bcCfg = broadcast_config($config);
+            if (!$bcCfg['enabled']) {
+                // Nada foi testado: não afirmar que o serviço respondeu.
+                $results['broadcast'] = ['ok' => false, 'msg' => 'Não testado: broadcast.enabled está desligado no config.php. As salas usam P2P (WebRTC mesh).'];
+            } else {
+                $c = admin_broadcast_checks($config);
+                $healthOk = true; foreach ($c as $x) $healthOk = $healthOk && $x[1];
+                $proto = $healthOk ? broadcast_protocol_probe($config) : [];
+                $protoOk = $proto !== [];
+                foreach ($proto as $x) $protoOk = $protoOk && $x[1];
+                $c = array_merge($c, $proto);
+                if (!$healthOk) {
+                    $msg = 'O serviço não respondeu; o protocolo não foi testado.';
+                } elseif (!$protoOk) {
+                    $msg = 'O serviço está no ar, mas o protocolo v1 não respondeu como o especificado.';
+                } elseif (!broadcast_active($config)) {
+                    $msg = 'Protocolo v1 respondeu corretamente, mas as salas ainda usam P2P: ajuste media.transport = \'broadcast\' no config.php.';
+                } else {
+                    $msg = 'Protocolo v1 respondeu corretamente e as salas usam o broadcast.';
+                }
+                $results['broadcast'] = ['ok' => $healthOk && $protoOk && broadcast_active($config), 'msg' => $msg, 'checks' => $c];
+            }
         }
         if ($results) { $last = end($results); audit_log('admin_test', 'system', $action, ['ok' => $last['ok']]); }
     }
@@ -69,7 +89,7 @@ admin_layout_start('Testes', 'admin_tests.php', $admin,
   <a class="card" href="#t-mail" style="text-decoration:none">✉️ E-mail<strong>SMTP</strong><span class="muted">envio real de mensagem</span></a>
   <a class="card" href="#t-doctor" style="text-decoration:none">🤖 IA Doctor<strong><?= e($doctorCfg['model_name'] ?: '-') ?></strong><span class="muted"><?= !empty($doctorCfg['enabled']) ? 'ativado' : 'desativado' ?></span></a>
   <a class="card" href="#t-webrtc" style="text-decoration:none">📡 WebRTC<strong>ICE / TURN</strong><span class="muted">conexão entre redes</span></a>
-  <a class="card" href="#t-broadcast" style="text-decoration:none">📺 Broadcast<strong>bcastd</strong><span class="muted">saúde do serviço</span></a>
+  <a class="card" href="#t-broadcast" style="text-decoration:none">📺 Broadcast<strong>bcastd</strong><span class="muted">serviço e protocolo v1</span></a>
   <a class="card" href="#t-call" style="text-decoration:none">📞 Chamada de teste<strong><?= e($tc['number']) ?></strong><span class="muted"><?= $tc['enabled'] ? 'habilitada' : 'desabilitada' ?></span></a>
 </div>
 
@@ -112,6 +132,9 @@ admin_layout_start('Testes', 'admin_tests.php', $admin,
 
 <div class="panel" id="t-webrtc">
   <h2>📡 WebRTC</h2>
+  <?php if (broadcast_active($config)): ?>
+  <p class="muted">As salas usam o broadcast (bcastd): a mídia passa pelo servidor por WebSocket e o WebRTC P2P abaixo não é usado. Teste o serviço em <a href="#t-broadcast">Broadcast</a>.</p>
+  <?php else: ?>
   <?php admin_render_checks(array_values(array_filter(admin_environment_checks($pdo, $config),
       fn($c) => in_array($c[0], ['TURN configurado', 'WebSocket', 'Base URL HTTPS', 'HTTPS'], true)))); ?>
   <p style="margin-top: 14px;">Com os itens acima OK, abra uma sala em dois computadores conectados a redes diferentes. Na tela da reunião aparecerá:</p>
@@ -119,6 +142,7 @@ admin_layout_start('Testes', 'admin_tests.php', $admin,
     <li><strong>ICE: P2P direto</strong> quando a mídia estiver direta entre os navegadores.</li>
     <li><strong>ICE: TURN relay</strong> quando o Coturn estiver encaminhando a mídia.</li>
   </ul>
+  <?php endif; ?>
   <a href="room_create.php" class="sr-btn sr-btn-secondary">+ Criar sala de teste</a>
 </div>
 
@@ -127,8 +151,9 @@ admin_layout_start('Testes', 'admin_tests.php', $admin,
   <?php test_result($results['broadcast'] ?? null); ?>
   <form method="post" action="admin_tests.php#t-broadcast">
     <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>"><input type="hidden" name="action" value="test_broadcast">
-    <button type="submit" class="sr-btn sr-btn-primary">Verificar serviço de mídia</button>
+    <button type="submit" class="sr-btn sr-btn-primary">Testar serviço e protocolo</button>
   </form>
+  <p class="sr-hint">Abre um WebSocket local e confere: ping → pong, recusa de versão diferente de 1, recusa de comando antes do hello e hello passando pelo banco (sala inexistente → room_not_found).</p>
 </div>
 
 <div class="panel" id="t-call">
