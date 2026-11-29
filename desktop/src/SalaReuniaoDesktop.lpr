@@ -14,7 +14,8 @@ uses
   {$ENDIF}
   Interfaces, // this includes the LCL widgetset
   Forms, Controls, SysUtils,
-  uAppLog, setmain, uIcqTheme, uApiClient, uSplash, uLogin, uMain, uAIAssistant;
+  uAppLog, setmain, uIcqTheme, uApiClient, uSplash, uLogin, uMain, uAIAssistant,
+  uConferenceBrowser;
 
 {$R *.res}
 
@@ -31,6 +32,14 @@ var
   {$ENDIF}
 
 begin
+  // Chromium embutido (SalaReuniaoDesktopCEF.lpi): os subprocessos do Chromium
+  // usam este mesmo executável e precisam sair aqui, antes do mutex e da LCL.
+  if not ConferenceStartCEF then
+  begin
+    ConferenceStopCEF;
+    Halt(0);
+  end;
+
   {$IFDEF WINDOWS}
   MutexHandle := CreateMutex(nil, True, 'Maurinsoft_SalaReuniaoDesktop_SingleInstance');
   if (MutexHandle <> 0) and (GetLastError = ERROR_ALREADY_EXISTS) then
@@ -45,6 +54,7 @@ begin
       SetForegroundWindow(ExistingWnd);
     end;
     CloseHandle(MutexHandle);
+    ConferenceStopCEF;
     Halt(0);
   end;
   {$ENDIF}
@@ -136,4 +146,5 @@ begin
     CloseHandle(MutexHandle);
   end;
   {$ENDIF}
+  ConferenceStopCEF;
 end.

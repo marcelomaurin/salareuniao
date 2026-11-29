@@ -7,7 +7,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
   Menus, LCLType, LCLIntf, Types, uAppLog, uIcqTheme, uApiClient, uAIAssistant, uMeetingView,
-  uDirectChat, uNotifyHint, uMediaSettings, uSipClient;
+  uDirectChat, uNotifyHint, uMediaSettings, uSipClient, uConferenceBrowser;
 
 type
   TListEntryKind = (lekGroupHeader, lekPortalHeader, lekPortalLink, lekRoom, lekUser, lekTask);
@@ -126,6 +126,38 @@ var
 implementation
 
 {$R *.lfm}
+
+{ Entra na videoconferência da sala. Com o Chromium embutido, a sala abre na
+  janela própria (uConferenceBrowser). Sem ele, abre no navegador padrão e a
+  janela de controle da reunião (TFormMeetingView) continua aparecendo. }
+procedure OpenMeetingWindow(AOwner: TComponent; ARoomId: Integer; const ATitle: string;
+  AForceDevices, AVideoCall: Boolean);
+var
+  JoinUrl, ErrMsg: string;
+  Mode: TConferenceOpenMode;
+  MeetingForm: TFormMeetingView;
+begin
+  Mode := comFailed;
+  if ApiClient.GetRoomDetailJoinUrl(ARoomId, JoinUrl, ErrMsg) then
+    Mode := OpenConference(AOwner, JoinUrl, ApiClient.BaseUrl, ATitle, ErrMsg);
+  if Mode = comEmbedded then
+    Exit;
+  if Mode = comFailed then
+    LogError('Videoconferencia', ErrMsg);
+
+  MeetingForm := TFormMeetingView.Create(AOwner);
+  try
+    if AForceDevices then
+      MeetingForm.LoadRoom(ARoomId, AVideoCall, True)
+    else
+      MeetingForm.LoadRoom(ARoomId);
+    if Mode = comFailed then
+      ShowMessage('Não foi possível abrir a videoconferência: ' + ErrMsg);
+    MeetingForm.ShowModal;
+  finally
+    MeetingForm.Free;
+  end;
+end;
 
 { TFormMain }
 
@@ -877,7 +909,6 @@ var
   Idx: Integer;
   RoomId: Integer;
   ErrMsg: string;
-  MeetingForm: TFormMeetingView;
 begin
   Idx := LstRooms.ItemIndex;
   if (Idx < 0) or (Idx >= Length(FEntries)) then
@@ -889,13 +920,7 @@ begin
   if FEntries[Idx].Room.Status <> 'open' then
     ApiClient.RoomAction(RoomId, 'open', ErrMsg);
 
-  MeetingForm := TFormMeetingView.Create(Self);
-  try
-    MeetingForm.LoadRoom(RoomId);
-    MeetingForm.ShowModal;
-  finally
-    MeetingForm.Free;
-  end;
+  OpenMeetingWindow(Self, RoomId, FEntries[Idx].Room.Name, False, False);
   LoadRoomsFromServer;
 end;
 
@@ -1000,7 +1025,6 @@ procedure TFormMain.StartCallWithPeer(const APeer: TUserContact; AVideoCall: Boo
 var
   I, RoomId: Integer;
   CallTitle, ErrMsg, TargetExt: string;
-  MeetingForm: TFormMeetingView;
 begin
   if APeer.IsAI then
     Exit;
@@ -1054,13 +1078,7 @@ begin
   else
     ApiClient.SendDirectMessage(APeer.Id, '📞 Chamada de áudio iniciada na sala "' + CallTitle + '".', ErrMsg);
 
-  MeetingForm := TFormMeetingView.Create(Self);
-  try
-    MeetingForm.LoadRoom(RoomId, AVideoCall, True);
-    MeetingForm.ShowModal;
-  finally
-    MeetingForm.Free;
-  end;
+  OpenMeetingWindow(Self, RoomId, CallTitle, True, AVideoCall);
   LoadRoomsFromServer;
 end;
 

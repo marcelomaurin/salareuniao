@@ -21,7 +21,12 @@ if($_SERVER['REQUEST_METHOD']==='GET'){
     $host=$pdo->prepare("SELECT token FROM room_invites WHERE room_id=? AND email=? AND status='approved' ORDER BY id LIMIT 1");
     $host->execute([$id,strtolower($room['owner_email'])]);
     $hostToken=$host->fetchColumn()?:null;
-    api_json(['ok'=>true,'room'=>$room,'participants'=>$i->fetchAll(),'host_join_token'=>$hostToken]);
+    // Convite do próprio usuário: quem não é o dono (ex.: administrador) entra com o seu,
+    // nunca com o do dono.
+    $mine=$pdo->prepare("SELECT token FROM room_invites WHERE room_id=? AND LOWER(email)=LOWER(?) AND status='approved' ORDER BY id LIMIT 1");
+    $mine->execute([$id,(string)$u['email']]);
+    $joinToken=$mine->fetchColumn()?:((int)$room['owner_user_id']===(int)$u['id']?$hostToken:null);
+    api_json(['ok'=>true,'room'=>$room,'participants'=>$i->fetchAll(),'host_join_token'=>$hostToken,'join_token'=>$joinToken]);
 }
 
 $in=api_input();

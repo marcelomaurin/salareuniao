@@ -3,3 +3,4 @@ config.local.php
 web/config.php
 web/config.local.php
 desktop/src/lib/
+desktop/src/lib_cef/

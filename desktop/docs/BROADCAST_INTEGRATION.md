@@ -1,6 +1,11 @@
-﻿# Integração com o Protocolo Específico do Broadcast (bcastd) · Sala Reunião Desktop
+# Integração com o Protocolo Específico do Broadcast (bcastd) · Sala Reunião Desktop
 
-Este documento detalha o **protocolo de videoconferência de alta eficiência do `bcastd`** (`linuxsrv/broadcast`), implementado diretamente no cliente desktop em Lazarus.
+Este documento detalha o **protocolo de videoconferência de alta eficiência do `bcastd`** (`linuxsrv/broadcast`).
+
+> **Situação no programa de mesa:** o programa de mesa usa o protocolo pela própria página da sala,
+> aberta no Chromium embutido (`SalaReuniaoDesktopCEF.lpi`, veja `CEF_INTEGRATION.md`) ou no navegador
+> padrão. Um cliente nativo em Pascal **não existe**: a unidade `uBcastProtocol.pas` da seção 3 é uma
+> especificação para um cliente futuro, não código do projeto.
 
 ---
 
@@ -52,7 +57,7 @@ Todos os pacotes de áudio/vídeo transmitidos ou recebidos contêm o cabeçalho
 
 ---
 
-## 3. Implementação da Unidade Pascal (`uBcastProtocol.pas`)
+## 3. Especificação de uma unidade Pascal (`uBcastProtocol.pas`, ainda não implementada)
 
 No Lazarus, a manipulação deste cabeçalho é encapsulada em tipos nativos do Free Pascal:
 

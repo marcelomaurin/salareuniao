@@ -811,11 +811,20 @@ begin
       Exit;
     end;
 
-    HostToken := RespObj.Get('host_join_token', '');
-    if HostToken <> '' then
-      AJoinUrl := Format('%s/room.php?token=%s', [FBaseUrl, HostToken])
-    else
-      AJoinUrl := Format('%s/room.php?id=%d', [FBaseUrl, ARoomId]);
+    // join_token = convite do próprio usuário (servidor novo); host_join_token só
+    // para servidor antigo. room.php?id= não existe: sem convite, é erro.
+    HostToken := '';
+    if (RespObj.Find('join_token') <> nil) and not RespObj.Nulls['join_token'] then
+      HostToken := RespObj.Get('join_token', '')
+    else if (RespObj.Find('join_token') = nil) and (RespObj.Find('host_join_token') <> nil)
+      and not RespObj.Nulls['host_join_token'] then
+      HostToken := RespObj.Get('host_join_token', '');
+    if HostToken = '' then
+    begin
+      AError := 'Você não tem convite aprovado nesta sala.';
+      Exit;
+    end;
+    AJoinUrl := Format('%s/room.php?token=%s', [FBaseUrl, HostToken]);
 
     Result := True;
   finally

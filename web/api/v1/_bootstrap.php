@@ -2,6 +2,8 @@
 declare(strict_types=1);
 
 $configFile=__DIR__.'/../../config.php';
+// Testes automáticos: só o servidor embutido do PHP (php -S) aceita outro arquivo.
+if(PHP_SAPI==='cli-server'&&($alt=getenv('SALA_CONFIG_FILE'))&&is_file($alt))$configFile=$alt;
 if(!is_file($configFile)){
     http_response_code(500);
     header('Content-Type: application/json; charset=utf-8');
