@@ -142,6 +142,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delet
             $pdo->exec("SET FOREIGN_KEY_CHECKS=1");
         }
 
+        // Apaga a pasta de documentos da sala (padrão TAI_DOCFILESMANAGER)
+        require_once __DIR__ . '/lib/docstore.php';
+        try { docstore_delete_location(docstore_room_location($delRoomId)); } catch (Throwable $e) {}
+
         audit_log('room.delete', 'room', $delRoomId, ['name' => $roomToDelete['name']]);
         header('Location: index.php?msg=deleted');
         exit;
@@ -183,17 +187,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'clear
             exit;
         }
 
-        // 1. Apaga os arquivos físicos armazenados na subpasta dinâmica storage/<room_id>/
-        $roomStorageDir = get_room_storage_dir($targetRoomId);
+        // 1. Apaga os arquivos físicos: pasta da sala no padrão TAI_DOCFILESMANAGER
+        //    (storage/docs/salas/sala-<id>/) e arquivos antigos em storage/<room_id>/
+        require_once __DIR__ . '/lib/docstore.php';
         $deletedCount = 0;
+        try {
+            $loc = docstore_room_location($targetRoomId);
+            foreach (docstore()->getFilesSubGrupo($loc[0], $loc[1]) as $fn) {
+                if (docstore()->delFileSubGrupo($loc[0], $loc[1], $fn)) $deletedCount++;
+            }
+        } catch (Throwable $e) {}
+        $roomStorageDir = get_room_storage_dir($targetRoomId);
         if (is_dir($roomStorageDir)) {
-            $files = glob($roomStorageDir . '/*');
-            if ($files) {
-                foreach ($files as $file) {
-                    if (is_file($file)) {
-                        @unlink($file);
-                        $deletedCount++;
-                    }
+            foreach (glob($roomStorageDir . '/*') ?: [] as $file) {
+                if (is_file($file)) {
+                    @unlink($file);
+                    $deletedCount++;
                 }
             }
         }

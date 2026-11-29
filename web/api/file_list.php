@@ -20,7 +20,7 @@ if (!$me) {
 }
 
 $roomId = (int)$me['room_id'];
-$roomStorageDir = get_room_storage_dir($roomId);
+require_once __DIR__ . '/../lib/docstore.php';
 
 $q = $pdo->prepare("
     SELECT id, participant_key, display_name, original_name, stored_name, file_size, mime_type, created_at
@@ -34,7 +34,7 @@ $files = $q->fetchAll();
 
 $list = [];
 foreach ($files as $f) {
-    $exists = file_exists($roomStorageDir . '/' . $f['stored_name']);
+    $exists = docstore_room_file_path($roomId, (string)$f['stored_name']) !== '';
     $list[] = [
         'id' => (int)$f['id'],
         'original_name' => $f['original_name'],

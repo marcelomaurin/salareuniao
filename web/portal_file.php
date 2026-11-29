@@ -13,7 +13,7 @@ $docId = (int)($_GET['doc'] ?? 0);
 $newsId = (int)($_GET['news'] ?? 0);
 $row = null;
 if ($docId) {
-    $st = $pdo->prepare('SELECT d.original_name, d.stored_name, d.mime_type, l.portal_id FROM portal_documents d JOIN portal_libraries l ON l.id = d.library_id WHERE d.id = ?');
+    $st = $pdo->prepare('SELECT d.original_name, d.stored_name, d.mime_type, d.library_id, l.portal_id FROM portal_documents d JOIN portal_libraries l ON l.id = d.library_id WHERE d.id = ?');
     $st->execute([$docId]);
     $row = $st->fetch();
 } elseif ($newsId) {
@@ -28,8 +28,10 @@ $st->execute([(int)$row['portal_id']]);
 $portal = $st->fetch();
 if (!$portal || portal_role($pdo, $user, $portal) === null) { http_response_code(403); exit('Acesso negado.'); }
 
-$path = portal_storage_dir((int)$row['portal_id']) . '/' . basename((string)$row['stored_name']);
-if (!is_file($path)) { http_response_code(404); exit('Arquivo não encontrado no servidor.'); }
+$path = $docId
+    ? portal_document_path($pdo, (int)$row['library_id'], (int)$row['portal_id'], (string)$row['stored_name'])
+    : portal_storage_dir((int)$row['portal_id']) . '/' . basename((string)$row['stored_name']);
+if ($path === '' || !is_file($path)) { http_response_code(404); exit('Arquivo não encontrado no servidor.'); }
 
 $mime = (string)($row['mime_type'] ?: 'application/octet-stream');
 $inlineTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];

@@ -65,23 +65,18 @@ if ($originalName === '') {
     $originalName = 'arquivo_' . date('Ymd_His');
 }
 
-// Cria dinamicamente o subdiretório storage/<room_id>/ para esta sala
+// Grava no padrão do componente TAI_DOCFILESMANAGER: storage/docs/salas/sala-<id>/<nome real>
+require_once __DIR__ . '/../lib/docstore.php';
 $roomId = (int)$me['room_id'];
-$roomStorageDir = get_room_storage_dir($roomId);
-
-// Sanitiza o nome do arquivo para armazenamento seguro
-$ext = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
-$cleanBase = preg_replace('/[^a-zA-Z0-9_\-]/', '_', pathinfo($originalName, PATHINFO_FILENAME));
-if ($cleanBase === '') $cleanBase = 'arquivo';
-
-// Impede execução de arquivos de script
-$dangerExts = ['php', 'phtml', 'php3', 'php4', 'php5', 'phps', 'pl', 'py', 'cgi', 'sh', 'exe', 'bat', 'cmd', 'js', 'html', 'htm'];
-$safeExt = in_array($ext, $dangerExts, true) ? $ext . '.bin' : ($ext ?: 'dat');
-
-$storedName = time() . '_' . bin2hex(random_bytes(8)) . '_' . substr($cleanBase, 0, 60) . '.' . $safeExt;
-$destPath = $roomStorageDir . '/' . $storedName;
-
-if (!move_uploaded_file($_FILES['file']['tmp_name'], $destPath)) {
+try {
+    $loc = docstore_room_location($roomId);
+    $storedName = docstore_put($loc, $_FILES['file']['tmp_name'], $originalName, true);
+    $destPath = docstore_path($loc, $storedName);
+} catch (RuntimeException $e) {
+    error_log('[file_upload] ' . $e->getMessage());
+    $destPath = '';
+}
+if ($destPath === '') {
     http_response_code(500);
     echo json_encode(['ok' => false, 'error' => 'save_failed']);
     exit;

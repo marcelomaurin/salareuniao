@@ -52,17 +52,9 @@ if (isset($_GET['download_room_file'])) {
         http_response_code(404);
         exit('Arquivo não encontrado.');
     }
-    $safe = basename((string)$row['stored_name']);
-    $roomId = (int)$row['room_id'];
-    $candidates = [
-        __DIR__ . '/storage/rooms/' . $roomId . '/' . $safe,
-        __DIR__ . '/storage/rooms/' . $safe,
-        __DIR__ . '/storage/' . $safe,
-    ];
-    $fullPath = '';
-    foreach ($candidates as $c) {
-        if (is_file($c)) { $fullPath = $c; break; }
-    }
+    // Padrão TAI_DOCFILESMANAGER (storage/docs/salas/sala-<id>/) ou formato antigo (storage/<id>/)
+    require_once __DIR__ . '/lib/docstore.php';
+    $fullPath = docstore_room_file_path((int)$row['room_id'], (string)$row['stored_name']);
     if ($fullPath === '') {
         http_response_code(404);
         exit('Arquivo ausente no disco.');

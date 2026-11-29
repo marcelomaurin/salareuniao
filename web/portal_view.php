@@ -152,7 +152,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ((int)$cnt->fetchColumn() <= 1) portal_redirect($back, '', 'O site precisa ter ao menos uma biblioteca.');
                 $st = $pdo->prepare('SELECT stored_name FROM portal_documents WHERE library_id = ?');
                 $st->execute([$lib['id']]);
-                foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $s) portal_delete_stored($pid, (string)$s);
+                foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $s) portal_delete_document($pdo, (int)$lib['id'], $pid, (string)$s);
+                require_once __DIR__ . '/lib/docstore.php';
+                try { docstore_delete_location(docstore_library_location($pdo, (int)$lib['id'])); } catch (Throwable $e) {}
                 $pdo->prepare('DELETE FROM portal_documents WHERE library_id = ?')->execute([$lib['id']]);
                 $pdo->prepare('DELETE FROM portal_folders WHERE library_id = ?')->execute([$lib['id']]);
                 $pdo->prepare('DELETE FROM portal_libraries WHERE id = ?')->execute([$lib['id']]);
@@ -203,7 +205,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $errors = [];
                 foreach ($files as $f) {
                     try {
-                        [$stored, $mime, $size] = portal_store_upload($pid, $f);
+                        [$stored, $mime, $size] = portal_store_document($pdo, (int)$lib['id'], $f);
                         $ins->execute([$lib['id'], $folderId, portal_clean_name((string)$f['name'], 255) ?: 'arquivo', $stored, $size, $mime, $user['id']]);
                         $okCount++;
                     } catch (RuntimeException $ex) {
@@ -218,7 +220,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $d = $getDoc((int)($_POST['target'] ?? 0));
                 $name = portal_clean_name((string)($_POST['name'] ?? ''), 255);
                 if (!$d || $name === '') portal_redirect($back, '', 'Documento inválido.');
-                $pdo->prepare('UPDATE portal_documents SET original_name = ?, updated_at = NOW() WHERE id = ?')->execute([$name, $d['id']]);
+                // Nome real no disco acompanha o nome exibido (padrão TAI_DOCFILESMANAGER)
+                require_once __DIR__ . '/lib/docstore.php';
+                $newStored = '';
+                try { $newStored = docstore_rename(docstore_library_location($pdo, (int)$d['library_id']), (string)$d['stored_name'], $name); } catch (Throwable $e) {}
+                $pdo->prepare('UPDATE portal_documents SET original_name = ?, stored_name = ?, updated_at = NOW() WHERE id = ?')
+                    ->execute([$name, $newStored !== '' ? $newStored : (string)$d['stored_name'], $d['id']]);
                 portal_redirect($back, 'Documento renomeado.');
 
             case 'move_doc':
@@ -236,7 +243,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $needEdit();
                 $d = $getDoc((int)($_POST['target'] ?? 0));
                 if (!$d) portal_redirect($back, '', 'Documento inválido.');
-                portal_delete_stored($pid, (string)$d['stored_name']);
+                portal_delete_document($pdo, (int)$d['library_id'], $pid, (string)$d['stored_name']);
                 $pdo->prepare('DELETE FROM portal_documents WHERE id = ?')->execute([$d['id']]);
                 audit_log('portal.doc_delete', 'portal', $pid, ['name' => $d['original_name']]);
                 portal_redirect($back, 'Documento excluído.');

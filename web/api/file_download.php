@@ -27,10 +27,10 @@ if (!$file) {
     exit('Arquivo não encontrado.');
 }
 
-$roomStorageDir = get_room_storage_dir((int)$file['room_id']);
-$filePath = $roomStorageDir . '/' . $file['stored_name'];
+require_once __DIR__ . '/../lib/docstore.php';
+$filePath = docstore_room_file_path((int)$file['room_id'], (string)$file['stored_name']);
 
-if (!file_exists($filePath)) {
+if ($filePath === '') {
     http_response_code(404);
     exit('O arquivo físico não foi encontrado no storage da sala.');
 }
