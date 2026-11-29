@@ -28,6 +28,12 @@ function admin_environment_checks(PDO $pdo, array $config): array {
     $wsOk = !empty($ws['enabled']) && str_starts_with($wsUrl, 'wss://') && !empty($ws['http_host']) && !empty($ws['listen_port']);
     $checks[] = ['WebSocket', $wsOk, $wsOk ? $wsUrl : 'pendente'];
 
+    require_once __DIR__ . '/db_versions.php';
+    $dbv = db_current_version($pdo);
+    $dbErr = (string)(get_system_parameter(DB_VERSION_ERROR_KEY, '') ?? '');
+    $checks[] = ['Versão do banco', version_compare($dbv, APP_VERSION, '>=') && $dbErr === '',
+        'banco ' . $dbv . ' · aplicação ' . APP_VERSION . ($dbErr !== '' ? ' · erro: ' . $dbErr : '')];
+
     $checks = array_merge($checks, admin_broadcast_checks($config), admin_mail_checks($config));
     return $checks;
 }

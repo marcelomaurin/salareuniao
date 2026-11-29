@@ -91,6 +91,11 @@ try {
         . '</div>');
 }
 
+// Controle de versão do banco: aplica os patches de sql/versoes/ quando a aplicação
+// (APP_VERSION em lib/version.php) é mais nova que o banco (parâmetro "versao").
+require_once __DIR__ . '/db_versions.php';
+db_apply_pending_versions($pdo);
+
 // Auto-provisioning de tabelas essenciais (executado apenas em páginas web, nunca em APIs de alta frequência)
 // PostgreSQL: o esquema vem de sql/*_pgsql.sql (este bloco usa sintaxe MySQL)
 if (!$isApiRequest && !db_is_pgsql($pdo)) {
