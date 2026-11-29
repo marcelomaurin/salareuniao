@@ -1,0 +1,111 @@
+#!/bin/bash
+# salareuniao-ssl — certificado gratuito do Let's Encrypt para o Sala Reunião.
+#
+# Chamado pela tela Configurações › Certificado (web/admin_system.php) por
+#   sudo -n /usr/local/sbin/salareuniao-ssl <ação> [argumentos]
+# O sudoers libera para o usuário do servidor web SOMENTE este programa
+# (veja sudoers.example). Por isso ele valida tudo o que recebe e nunca
+# passa texto livre para o shell.
+#
+# Ações:
+#   status  [dominio]                                   situação do certbot e do certificado
+#   testar  <dominio> <email> <metodo> <www> [pasta]    simula a emissão (--dry-run)
+#   emitir  <dominio> <email> <metodo> <www> [pasta]    emite e instala
+#   renovar                                             renova o que estiver vencendo
+# metodo: apache | nginx | webroot      www: 1 inclui www.<dominio>, 0 não
+# pasta (só webroot): raiz pública do site, dentro de /var/www
+
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
+
+die() { echo "ERRO: $*"; exit 2; }
+
+valid_domain() {
+  [[ ${#1} -le 253 && "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]
+}
+valid_email() {
+  [[ ${#1} -le 254 && "$1" =~ ^[A-Za-z0-9._%+-]+@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]]
+}
+
+CERTBOT=$(command -v certbot || true)
+
+reload_web() {
+  local done=0
+  for svc in apache2 httpd nginx; do
+    if systemctl is-active --quiet "$svc" 2>/dev/null; then
+      systemctl reload "$svc" && echo "servidor web recarregado: $svc" && done=1
+    fi
+  done
+  [[ $done -eq 1 ]] || echo "aviso: nenhum servidor web ativo encontrado para recarregar"
+}
+
+acao=${1:-}
+case "$acao" in
+  status)
+    dom=${2:-}; [[ -z "$dom" ]] || valid_domain "$dom" || die "domínio inválido"
+    if [[ -z "$CERTBOT" ]]; then
+      echo "certbot: ausente"
+    elif ver=$($CERTBOT --version 2>&1); then
+      echo "certbot: $(echo "$ver" | tail -1)"
+    else
+      echo "certbot: com erro: $(echo "$ver" | tail -1)"
+    fi
+    for p in apache nginx; do
+      if [[ -n "$CERTBOT" ]] && $CERTBOT plugins 2>/dev/null | grep -q "^\* $p\$"; then echo "plugin_$p: sim"; else echo "plugin_$p: nao"; fi
+    done
+    cert="/etc/letsencrypt/live/$dom/cert.pem"
+    if [[ -z "$dom" ]]; then
+      :
+    elif [[ -f "$cert" ]]; then
+      fim=$(openssl x509 -noout -enddate -in "$cert" | cut -d= -f2)
+      echo "certificado: sim"
+      echo "vence_em: $(date -d "$fim" +%Y-%m-%d)"
+      echo "dias_restantes: $(( ( $(date -d "$fim" +%s) - $(date +%s) ) / 86400 ))"
+      echo "nomes: $(openssl x509 -noout -ext subjectAltName -in "$cert" 2>/dev/null | grep -o 'DNS:[^,]*' | sed 's/DNS://' | tr '\n' ' ')"
+    else
+      echo "certificado: nao"
+    fi
+    if systemctl list-timers 2>/dev/null | grep -q certbot; then echo "renovacao_automatica: sim"; else echo "renovacao_automatica: nao"; fi
+    ;;
+
+  testar|emitir)
+    [[ -n "$CERTBOT" ]] || die "certbot não está instalado (rode linuxsrv/ssl/instalar.sh)"
+    dom=${2:-}; email=${3:-}; metodo=${4:-}; www=${5:-0}; pasta=${6:-}
+    valid_domain "$dom" || die "domínio inválido"
+    valid_email "$email" || die "e-mail inválido"
+    [[ "$www" == 0 || "$www" == 1 ]] || die "opção www inválida"
+    nomes=(-d "$dom"); [[ "$www" == 1 ]] && nomes+=(-d "www.$dom")
+    comum=(--non-interactive --agree-tos --email "$email" "${nomes[@]}")
+    redir=(--redirect)
+    if [[ "$acao" == testar ]]; then comum+=(--dry-run); redir=(); fi
+    case "$metodo" in
+      apache) cmd=("$CERTBOT" --apache "${redir[@]}" --keep-until-expiring "${comum[@]}") ;;
+      nginx)  cmd=("$CERTBOT" --nginx "${redir[@]}" --keep-until-expiring "${comum[@]}") ;;
+      webroot)
+        [[ -n "$pasta" ]] || die "informe a pasta pública do site"
+        real=$(realpath -e -- "$pasta" 2>/dev/null) || die "pasta não existe"
+        [[ "$real" == /var/www/* && -d "$real" ]] || die "a pasta precisa ficar dentro de /var/www"
+        cmd=("$CERTBOT" certonly --webroot -w "$real" --keep-until-expiring "${comum[@]}") ;;
+      *) die "método inválido (use apache, nginx ou webroot)" ;;
+    esac
+    echo "executando: ${cmd[*]}"
+    "${cmd[@]}" 2>&1; rc=$?
+    if [[ $rc -eq 0 && "$acao" == emitir ]]; then
+      [[ "$metodo" == webroot ]] && echo "certificado em /etc/letsencrypt/live/$dom/ — configure o servidor web para usá-lo"
+      reload_web
+    fi
+    exit $rc
+    ;;
+
+  renovar)
+    [[ -n "$CERTBOT" ]] || die "certbot não está instalado"
+    "$CERTBOT" renew --non-interactive 2>&1; rc=$?
+    [[ $rc -eq 0 ]] && reload_web
+    exit $rc
+    ;;
+
+  *)
+    die "ação inválida (status, testar, emitir, renovar)"
+    ;;
+esac

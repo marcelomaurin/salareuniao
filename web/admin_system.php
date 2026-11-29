@@ -6,6 +6,7 @@ if (is_file(__DIR__.'/lib/mail_admin.php')) require_once __DIR__.'/lib/mail_admi
 require_once __DIR__.'/lib/admin_layout.php';
 require_once __DIR__.'/lib/admin_settings.php';
 require_once __DIR__.'/lib/admin_checks.php';
+require_once __DIR__.'/lib/ssl_admin.php';
 $admin = require_admin();
 
 $types  = admin_settings_types($config);
@@ -122,6 +123,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'save_settings' && $typ
     [$ok, $msg] = admin_settings_save($type, $_POST, (int)$admin['id']);
     $result = ['ok' => $ok, 'msg' => $msg];
 }
+
+/* ---------- Certificado (Let's Encrypt) ---------- */
+$sslResult = null;
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $tipo === 'certificado') {
+    $sslResult = ssl_handle_post($config, $admin);
+    if ($sslResult) $result = ['ok' => $sslResult['ok'], 'msg' => $sslResult['msg']];
+}
+$sslCfg = $tipo === 'certificado' ? ssl_settings() : [];
+$sslStatus = $tipo === 'certificado' ? ssl_status($config, $sslCfg['domain']) : [];
 
 $checks = $tipo === 'diagnostico' ? admin_environment_checks($pdo, $config) : [];
 $allOk = true; foreach ($checks as $c) $allOk = $allOk && $c[1];
@@ -291,6 +301,78 @@ admin_layout_start('Configurações', 'admin_system.php', $admin,
           <?php admin_render_checks(admin_mail_checks($config)); ?>
           <p class="sr-hint">Hoje o SMTP é definido em <code>config.php</code> (seção <code>mail</code>). O envio de teste fica em <a href="admin_tests.php#t-mail">Testes</a>.</p>
         </div>
+      <?php endif; ?>
+
+    <?php elseif ($tipo === 'certificado'):
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+        $sslReq = ssl_requirements($config, $sslCfg, $sslStatus);
+        $sslReady = !in_array(false, array_map(fn($c) => $c[1], array_slice($sslReq, 0, 4)), true); ?>
+      <div class="panel">
+        <h2>Situação</h2>
+        <?php admin_render_checks(array_values(array_filter([
+            ['Esta página aberta por HTTPS', $isHttps, $isHttps ? 'sim' : 'não: câmera, microfone e broadcast ficam bloqueados no navegador'],
+            ($sslStatus['certificado'] ?? '') === 'sim'
+                ? ['Certificado de ' . $sslCfg['domain'], (int)($sslStatus['dias_restantes'] ?? 0) > 14,
+                   'vence em ' . ($sslStatus['vence_em'] ?? '?') . ' (' . ($sslStatus['dias_restantes'] ?? '?') . ' dias) · ' . ($sslStatus['nomes'] ?? '')]
+                : ($sslCfg['domain'] !== '' && $sslStatus && !isset($sslStatus['_erro']) ? ['Certificado de ' . $sslCfg['domain'], false, 'ainda não emitido'] : null),
+            isset($sslStatus['renovacao_automatica']) ? ['Renovação automática', $sslStatus['renovacao_automatica'] === 'sim', $sslStatus['renovacao_automatica'] === 'sim' ? 'agendada pelo certbot' : 'sem agendamento: use "Renovar agora" ou ative o certbot.timer'] : null,
+        ]))); ?>
+      </div>
+
+      <div class="panel">
+        <h2>Requisitos</h2>
+        <?php admin_render_checks($sslReq); ?>
+        <?php if (!$sslReady): ?>
+          <p class="sr-hint">Num servidor próprio (VPS), rode uma vez como root: <code>sudo bash linuxsrv/ssl/instalar.sh <?= e(ssl_php_user()) ?></code>.
+          Em hospedagem compartilhada não há como rodar o certbot: ative o SSL gratuito no painel da hospedagem.</p>
+        <?php endif; ?>
+      </div>
+
+      <div class="panel">
+        <h2>Emitir certificado</h2>
+        <form method="post" action="admin_system.php?tipo=certificado">
+          <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
+          <div class="sr-field">
+            <label class="sr-label" for="ssl_domain">Domínio</label>
+            <input type="text" id="ssl_domain" name="ssl_domain" maxlength="253" value="<?= e($sslCfg['domain']) ?>" placeholder="maurinsoft.com.br" required>
+            <p class="sr-hint">Só o nome, sem http:// e sem caminho. Precisa apontar (DNS) para este servidor.</p>
+          </div>
+          <div class="sr-field">
+            <label class="sr-switch"><input type="checkbox" name="ssl_www" value="1" <?= $sslCfg['www'] ? 'checked' : '' ?>> Incluir também www.<?= e($sslCfg['domain'] ?: 'dominio') ?></label>
+          </div>
+          <div class="sr-field">
+            <label class="sr-label" for="ssl_email">E-mail</label>
+            <input type="email" id="ssl_email" name="ssl_email" maxlength="254" value="<?= e($sslCfg['email'] ?: (string)$admin['email']) ?>" required>
+            <p class="sr-hint">O Let's Encrypt avisa neste e-mail se a renovação falhar.</p>
+          </div>
+          <div class="sr-field">
+            <label class="sr-label" for="ssl_method">Servidor web</label>
+            <select id="ssl_method" name="ssl_method">
+              <?php foreach (SSL_METHODS as $k => $lbl): ?>
+                <option value="<?= e($k) ?>" <?= $sslCfg['method'] === $k ? 'selected' : '' ?>><?= e($lbl) ?></option>
+              <?php endforeach; ?>
+            </select>
+            <p class="sr-hint">Apache e Nginx: o certbot emite, instala no site e redireciona http para https. "Só emitir": grava em /etc/letsencrypt/live/ e você configura o servidor.</p>
+          </div>
+          <div class="sr-field">
+            <label class="sr-label" for="ssl_webroot">Pasta pública (só para "Só emitir")</label>
+            <input type="text" id="ssl_webroot" name="ssl_webroot" maxlength="255" value="<?= e($sslCfg['webroot']) ?>">
+            <p class="sr-hint">Precisa ficar dentro de /var/www.</p>
+          </div>
+          <button type="submit" name="action" value="ssl_save" class="sr-btn sr-btn-secondary">Salvar</button>
+          <button type="submit" name="action" value="ssl_test" class="sr-btn sr-btn-secondary" <?= $sslReady ? '' : 'disabled' ?>>Testar (sem emitir)</button>
+          <button type="submit" name="action" value="ssl_issue" class="sr-btn sr-btn-primary" <?= $sslReady ? '' : 'disabled' ?>
+                  onclick="return confirm('Emitir o certificado agora? Com Apache ou Nginx, o certbot altera a configuração do site e recarrega o servidor web.');">Emitir certificado</button>
+          <button type="submit" name="action" value="ssl_renew" class="sr-btn sr-btn-secondary" <?= $sslReady ? '' : 'disabled' ?>>Renovar agora</button>
+        </form>
+        <p class="sr-hint">Teste primeiro: o Let's Encrypt limita as emissões reais por semana. Depois de emitir, troque <code>base_url</code> para https:// e o <code>public_url</code> do broadcast para wss:// no <code>config.php</code>.</p>
+      </div>
+
+      <?php if ($sslResult && $sslResult['out'] !== ''): ?>
+      <div class="panel">
+        <h2>Saída do certbot</h2>
+        <pre style="white-space: pre-wrap; max-height: 420px; overflow: auto; font-size: 0.82rem;"><?= e($sslResult['out']) ?></pre>
+      </div>
       <?php endif; ?>
 
     <?php elseif ($tipo === 'midia'): ?>

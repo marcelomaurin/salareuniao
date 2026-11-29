@@ -20,6 +20,8 @@ function admin_settings_types(array $config): array {
             'desc' => 'Servidor de envio de convites, recuperação de senha e notificações.', 'fields' => []],
         'midia' => ['group' => 'admin', 'icon' => '📡', 'label' => 'Mídia (WebRTC)',
             'desc' => 'Estado de TURN, WebSocket e broadcast.', 'fields' => []],
+        'certificado' => ['group' => 'admin', 'icon' => '🔒', 'label' => 'Certificado (HTTPS)',
+            'desc' => 'Certificado gratuito do Let\'s Encrypt. Câmera, microfone e broadcast exigem HTTPS.', 'fields' => []],
         // ---------------- Uso ----------------
         'sala' => ['group' => 'uso', 'icon' => '🎥', 'label' => 'Sala de Reunião',
             'desc' => 'Limites aplicados durante as reuniões.',

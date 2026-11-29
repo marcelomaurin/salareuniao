@@ -1,0 +1,4 @@
+# /etc/sudoers.d/salareuniao-ssl  (instale com: visudo -cf este-arquivo antes de copiar)
+# Permite ao usuário do servidor web rodar SOMENTE o auxiliar do certificado,
+# sem senha. Troque www-data se o seu PHP roda com outro usuário (apache, nginx...).
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/salareuniao-ssl
