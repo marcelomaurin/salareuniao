@@ -6,8 +6,8 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
-  Menus, LCLType, LCLIntf, Types, uAppLog, uIcqTheme, uApiClient, uAIAssistant, uMeetingView,
-  uDirectChat, uNotifyHint, uMediaSettings, uSipClient, uConferenceBrowser;
+  Menus, LCLType, LCLIntf, Types, StrUtils, uAppLog, uIcqTheme, uApiClient, uAIAssistant, uMeetingView,
+  uDirectChat, uNotifyHint, uMediaSettings, uSipClient, uConferenceBrowser, uBroadcastRoom;
 
 type
   TListEntryKind = (lekGroupHeader, lekPortalHeader, lekPortalLink, lekRoom, lekUser, lekTask);
@@ -127,15 +127,39 @@ implementation
 
 {$R *.lfm}
 
-{ Entra na videoconferência da sala: abre a sala no navegador padrão e mostra a
-  janela de controle da reunião (TFormMeetingView). }
+{ Entra na videoconferência da sala. Se o servidor usa o broadcast, abre a
+  reunião nativa (uBroadcastRoom, protocolo do bcastd pelo TAIBroadcastClient do
+  CHATGPT). Senão (modo P2P), abre a sala no navegador padrão e mostra a janela
+  de controle da reunião (TFormMeetingView). }
 procedure OpenMeetingWindow(AOwner: TComponent; ARoomId: Integer; const ATitle: string;
   AForceDevices, AVideoCall: Boolean);
 var
   JoinUrl, ErrMsg: string;
   Mode: TConferenceOpenMode;
   MeetingForm: TFormMeetingView;
+  BJoin: TBroadcastJoin;
+  BForm: TFormBroadcastRoom;
 begin
+  if ApiClient.GetBroadcastJoin(ARoomId, BJoin, ErrMsg) and BJoin.Enabled then
+  begin
+    if not ApiClient.GetRoomDetailJoinUrl(ARoomId, JoinUrl, ErrMsg) then
+      JoinUrl := '';
+    BForm := TFormBroadcastRoom.CreateRoom(AOwner, BJoin.Url, BJoin.Origin, BJoin.RoomToken,
+      BJoin.InviteToken, ApiClient.CurrentUser.Name, IfThen(BJoin.RoomName <> '', BJoin.RoomName, ATitle), JoinUrl);
+    try
+      if BForm.Start(ErrMsg) then
+      begin
+        BForm.ShowModal;
+        Exit;
+      end;
+      LogError('Videoconferencia (broadcast)', ErrMsg);
+      ShowMessage('Não foi possível conectar ao servidor de transmissão: ' + ErrMsg + LineEnding +
+        'A sala será aberta no navegador.');
+    finally
+      BForm.Free;
+    end;
+  end;
+
   Mode := comFailed;
   if ApiClient.GetRoomDetailJoinUrl(ARoomId, JoinUrl, ErrMsg) then
     Mode := OpenConference(AOwner, JoinUrl, ApiClient.BaseUrl, ATitle, ErrMsg);

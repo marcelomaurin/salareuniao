@@ -26,7 +26,13 @@ if($_SERVER['REQUEST_METHOD']==='GET'){
     $mine=$pdo->prepare("SELECT token FROM room_invites WHERE room_id=? AND LOWER(email)=LOWER(?) AND status='approved' ORDER BY id LIMIT 1");
     $mine->execute([$id,(string)$u['email']]);
     $joinToken=$mine->fetchColumn()?:((int)$room['owner_user_id']===(int)$u['id']?$hostToken:null);
-    api_json(['ok'=>true,'room'=>$room,'participants'=>$i->fetchAll(),'host_join_token'=>$hostToken,'join_token'=>$joinToken]);
+    // Programa de mesa: endereço do bcastd para falar o protocolo direto (TAIBroadcastClient).
+    require_once __DIR__.'/../../lib/broadcast.php';
+    $bc=broadcast_config($config);
+    $baseUrl=(string)($config['app']['base_url']??'');
+    $origin=preg_match('#^(https?://[^/]+)#i',$baseUrl,$mm)?strtolower($mm[1]):'';
+    $broadcast=['enabled'=>broadcast_active($config),'url'=>$bc['public_url'],'origin'=>$origin];
+    api_json(['ok'=>true,'room'=>$room,'participants'=>$i->fetchAll(),'host_join_token'=>$hostToken,'join_token'=>$joinToken,'broadcast'=>$broadcast]);
 }
 
 $in=api_input();

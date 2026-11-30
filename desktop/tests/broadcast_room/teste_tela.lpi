@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG><ProjectOptions><Version Value="12"/><General><Flags><MainUnitHasCreateFormStatements Value="False"/></Flags></General>
+<BuildModes><Item Name="Default" Default="True"/></BuildModes>
+<RequiredPackages><Item><PackageName Value="LCL"/></Item></RequiredPackages>
+<Units><Unit><Filename Value="teste_tela.lpr"/><IsPartOfProject Value="True"/></Unit></Units></ProjectOptions>
+<CompilerOptions><Version Value="11"/><Target><Filename Value="teste_tela"/></Target>
+<SearchPaths><OtherUnitFiles Value="../../src;$Env(CHATGPT_ROOT)/pacote/AI Communication/AIBroadcast"/><UnitOutputDirectory Value="lib"/></SearchPaths>
+
+<Other><CustomOptions Value="-Mobjfpc -Sh -FcUTF8"/></Other></CompilerOptions></CONFIG>

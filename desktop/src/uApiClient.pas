@@ -105,6 +105,16 @@ type
   TDirectMessageArray = array of TDirectMessage;
 
   { TApiClient }
+  { Dados para entrar na sala pelo protocolo do bcastd (TAIBroadcastClient). }
+  TBroadcastJoin = record
+    Enabled: Boolean;      // servidor usa o broadcast (media.transport = broadcast)
+    Url: string;           // wss://.../salareuniao/broadcast
+    Origin: string;        // https://servidor (allowed_origin do bcastd)
+    RoomToken: string;     // rooms.join_token
+    InviteToken: string;   // convite do próprio usuário
+    RoomName: string;
+  end;
+
   TApiClient = class
   private
     FBaseUrl: string;
@@ -129,6 +139,7 @@ type
     function FetchRooms(const AScope: string; out AError: string): Boolean;
     function CreateRoom(const AName, ADescription, AStartsAt: string; out AError: string): Boolean;
     function GetRoomDetailJoinUrl(ARoomId: Integer; out AJoinUrl, AError: string): Boolean;
+    function GetBroadcastJoin(ARoomId: Integer; out AJoin: TBroadcastJoin; out AError: string): Boolean;
     function GetRoomDetails(ARoomId: Integer; out ARoom: TRoomItem;
       out AParticipants: TRoomParticipantArray; out AHostToken, AError: string): Boolean;
     function RoomAction(ARoomId: Integer; const AAction: string; out AError: string): Boolean;
@@ -763,6 +774,75 @@ begin
     JsonData.Free;
     ReqStream.Free;
     ReqObj.Free;
+    Http.Free;
+  end;
+end;
+
+function TApiClient.GetBroadcastJoin(ARoomId: Integer; out AJoin: TBroadcastJoin; out AError: string): Boolean;
+var
+  Http: TFPHTTPClient;
+  RespBody: string;
+  JsonData, X: TJSONData;
+  RespObj, B, R: TJSONObject;
+begin
+  Result := False;
+  AError := '';
+  AJoin := Default(TBroadcastJoin);
+  if not IsAuthenticated then
+  begin
+    AError := 'Usuário não autenticado.';
+    Exit;
+  end;
+  Http := CreateHttpClient;
+  JsonData := nil;
+  try
+    try
+      RespBody := Http.Get(Format('%s/api/v1/room.php?id=%d', [FBaseUrl, ARoomId]));
+    except
+      on E: Exception do
+      begin
+        AError := 'Erro ao obter detalhes da sala: ' + E.Message;
+        Exit;
+      end;
+    end;
+    JsonData := ParseJsonSafe(RespBody);
+    if not (JsonData is TJSONObject) then
+    begin
+      AError := 'Resposta inválida do servidor.';
+      Exit;
+    end;
+    RespObj := TJSONObject(JsonData);
+    if not RespObj.Get('ok', False) then
+    begin
+      AError := RespObj.Get('error', 'room_detail_failed');
+      Exit;
+    end;
+    X := RespObj.Find('broadcast');
+    if X is TJSONObject then
+    begin
+      B := TJSONObject(X);
+      AJoin.Enabled := B.Get('enabled', False);
+      AJoin.Url := B.Get('url', '');
+      AJoin.Origin := B.Get('origin', '');
+    end;
+    X := RespObj.Find('room');
+    if X is TJSONObject then
+    begin
+      R := TJSONObject(X);
+      if (R.Find('join_token') <> nil) and not R.Nulls['join_token'] then
+        AJoin.RoomToken := R.Get('join_token', '');
+      AJoin.RoomName := R.Get('name', '');
+    end;
+    if (RespObj.Find('join_token') <> nil) and not RespObj.Nulls['join_token'] then
+      AJoin.InviteToken := RespObj.Get('join_token', '');
+    if AJoin.Enabled and (AJoin.RoomToken = '') then
+    begin
+      AError := 'A sala não tem link de entrada (join_token).';
+      Exit;
+    end;
+    Result := True;
+  finally
+    JsonData.Free;
     Http.Free;
   end;
 end;

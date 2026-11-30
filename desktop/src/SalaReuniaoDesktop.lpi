@@ -39,6 +39,9 @@
         <PackageName Value="openai_core"/>
       </Item>
       <Item>
+        <PackageName Value="openai_webrtc"/>
+      </Item>
+      <Item>
         <PackageName Value="LCL"/>
       </Item>
     </RequiredPackages>
@@ -110,6 +113,10 @@
       </Unit>
       <Unit>
         <Filename Value="uConferenceBrowser.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="uBroadcastRoom.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
     </Units>
