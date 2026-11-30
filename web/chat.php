@@ -103,13 +103,50 @@ if ($api === 'contacts') {
     ], $st->fetchAll());
     chat_json(['ok' => true, 'contacts' => $rows]);
 }
+if ($api === 'download') {
+    $msgId = (int)($_GET['id'] ?? 0);
+    if ($msgId <= 0) {
+        http_response_code(422);
+        exit('id_required');
+    }
+    $q = $pdo->prepare("SELECT id, sender_id, recipient_id, attachment_name, attachment_stored FROM direct_messages WHERE id = ? LIMIT 1");
+    $q->execute([$msgId]);
+    $row = $q->fetch();
+    if (!$row || empty($row['attachment_stored'])) {
+        http_response_code(404);
+        exit('Arquivo não encontrado.');
+    }
+    if ((int)$row['sender_id'] !== $myId && (int)$row['recipient_id'] !== $myId) {
+        http_response_code(403);
+        exit('Acesso negado.');
+    }
+    $safeStored = basename((string)$row['attachment_stored']);
+    $candidates = [
+        __DIR__ . '/storage/dm/' . $safeStored,
+        rtrim(sys_get_temp_dir(), '/\\') . '/salareuniao_dm/' . $safeStored,
+    ];
+    $fullPath = '';
+    foreach ($candidates as $c) {
+        if (is_file($c)) { $fullPath = $c; break; }
+    }
+    if ($fullPath === '') {
+        http_response_code(404);
+        exit('Arquivo ausente no servidor.');
+    }
+    $origName = str_replace(['"', "\r", "\n"], '', (string)$row['attachment_name']);
+    header('Content-Type: application/octet-stream');
+    header('Content-Disposition: attachment; filename="' . $origName . '"');
+    header('Content-Length: ' . filesize($fullPath));
+    readfile($fullPath);
+    exit;
+}
 if ($api === 'messages') {
     $peer = (int)($_GET['peer'] ?? 0);
     $after = max(0, (int)($_GET['after'] ?? 0));
     if ($peer <= 0) chat_json(['ok' => false, 'error' => 'peer_required'], 422);
     $pdo->prepare('UPDATE direct_messages SET read_at = NOW() WHERE sender_id = ? AND recipient_id = ? AND read_at IS NULL')->execute([$peer, $myId]);
     $dir = $after === 0 ? 'DESC' : 'ASC';
-    $q = $pdo->prepare("SELECT dm.id, dm.sender_id, dm.message, dm.attachment_name, dm.created_at, s.name AS sender_name
+    $q = $pdo->prepare("SELECT dm.id, dm.sender_id, dm.message, dm.attachment_name, dm.attachment_stored, dm.created_at, s.name AS sender_name
         FROM direct_messages dm JOIN users s ON s.id = dm.sender_id
         WHERE ((dm.sender_id = ? AND dm.recipient_id = ?) OR (dm.sender_id = ? AND dm.recipient_id = ?)) AND dm.id > ?
         ORDER BY dm.id {$dir} LIMIT 200");
@@ -118,7 +155,8 @@ if ($api === 'messages') {
     if ($after === 0) $msgs = array_reverse($msgs);
     $msgs = array_map(static fn($m) => [
         'id' => (int)$m['id'], 'mine' => (int)$m['sender_id'] === $myId, 'sender_name' => (string)$m['sender_name'],
-        'message' => (string)$m['message'], 'attachment_name' => (string)($m['attachment_name'] ?? ''), 'created_at' => (string)$m['created_at'],
+        'message' => (string)$m['message'], 'attachment_name' => (string)($m['attachment_name'] ?? ''),
+        'attachment_available' => !empty($m['attachment_stored']), 'created_at' => (string)$m['created_at'],
     ], $msgs);
     chat_json(['ok' => true, 'messages' => $msgs]);
 }
@@ -135,12 +173,67 @@ if ($api === 'send' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $peerRow = $chk->fetch();
     if (!$peerRow) chat_json(['ok' => false, 'error' => 'user_not_found'], 404);
     $pdo->prepare('INSERT INTO direct_messages (sender_id, recipient_id, message) VALUES (?, ?, ?)')->execute([$myId, $peer, $msg]);
+    if (is_file(__DIR__ . '/lib/attachment_cleanup.php')) {
+        require_once __DIR__ . '/lib/attachment_cleanup.php';
+        salareuniao_cleanup_old_attachments($pdo, 30, false);
+    }
     if (!empty($peerRow['is_ai']) && is_file(__DIR__ . '/lib/doctor_ai.php')) {
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_write_close();
         }
         require_once __DIR__ . '/lib/doctor_ai.php';
         try { doctor_ai_reply($pdo, $peer, $myId, $msg); } catch (Throwable $e) { error_log('chat doctor: ' . $e->getMessage()); }
+    }
+    chat_json(['ok' => true]);
+}
+if ($api === 'upload' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    verify_csrf();
+    $peer = (int)($_POST['peer'] ?? 0);
+    $caption = trim((string)($_POST['message'] ?? ''));
+    if ($peer <= 0) chat_json(['ok' => false, 'error' => 'peer_required'], 422);
+    if (empty($_FILES['file']) || ($_FILES['file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+        chat_json(['ok' => false, 'error' => 'file_required'], 422);
+    }
+    $origName = basename((string)$_FILES['file']['name']);
+    $size = (int)($_FILES['file']['size'] ?? 0);
+    if ($origName === '' || $size <= 0) chat_json(['ok' => false, 'error' => 'empty_file'], 422);
+    if ($size > 15 * 1024 * 1024) chat_json(['ok' => false, 'error' => 'file_too_large'], 422);
+
+    $hasAi = true;
+    try { $pdo->query('SELECT is_ai FROM users WHERE 1 = 0'); } catch (Throwable $e) { $hasAi = false; }
+    $chk = $pdo->prepare('SELECT id' . ($hasAi ? ', is_ai' : '') . ' FROM users WHERE id = ? AND active = 1');
+    $chk->execute([$peer]);
+    $peerRow = $chk->fetch();
+    if (!$peerRow) chat_json(['ok' => false, 'error' => 'user_not_found'], 404);
+
+    $primaryDir = __DIR__ . '/storage/dm';
+    $fallbackDir = rtrim(sys_get_temp_dir(), '/\\') . '/salareuniao_dm';
+    if (!is_dir($primaryDir)) @mkdir($primaryDir, 0775, true);
+    $storageDir = (is_dir($primaryDir) && is_writable($primaryDir)) ? $primaryDir : $fallbackDir;
+    if (!is_dir($storageDir)) @mkdir($storageDir, 0775, true);
+
+    $ext = pathinfo($origName, PATHINFO_EXTENSION);
+    $storedName = bin2hex(random_bytes(16)) . ($ext !== '' ? '.' . preg_replace('/[^a-zA-Z0-9]/', '', $ext) : '');
+    $destPath = $storageDir . '/' . $storedName;
+    if (!@move_uploaded_file((string)$_FILES['file']['tmp_name'], $destPath)) {
+        chat_json(['ok' => false, 'error' => 'file_save_failed'], 500);
+    }
+
+    $msgText = $caption !== '' ? $caption : sprintf('[Arquivo] %s (%d KB)', $origName, max(1, (int)round($size / 1024)));
+    $pdo->prepare('INSERT INTO direct_messages (sender_id, recipient_id, message, attachment_name, attachment_stored, attachment_size) VALUES (?, ?, ?, ?, ?, ?)')
+        ->execute([$myId, $peer, $msgText, mb_substr($origName, 0, 255), $storedName, $size]);
+
+    if (is_file(__DIR__ . '/lib/attachment_cleanup.php')) {
+        require_once __DIR__ . '/lib/attachment_cleanup.php';
+        salareuniao_cleanup_old_attachments($pdo, 30, false);
+    }
+
+    if (!empty($peerRow['is_ai']) && is_file(__DIR__ . '/lib/doctor_ai.php')) {
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        require_once __DIR__ . '/lib/doctor_ai.php';
+        try { doctor_ai_reply($pdo, $peer, $myId, $msgText, $destPath, $origName); } catch (Throwable $e) { error_log('chat upload doctor: ' . $e->getMessage()); }
     }
     chat_json(['ok' => true]);
 }
@@ -167,8 +260,26 @@ if ($api === 'send' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     .ch-name { font-weight: 600; font-size: .92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .ch-sub { color: var(--text-dim); font-size: .78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .ch-badge { margin-left: auto; background: var(--primary); color: #04111d; border-radius: 999px; font-size: .72rem; font-weight: 700; padding: 2px 8px; }
-    .ch-head { padding: 14px 18px; border-bottom: 1px solid var(--border-glass); display: flex; align-items: center; gap: 10px; }
-    .ch-msgs { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 8px; }
+    .ch-head { padding: 12px 18px; border-bottom: 1px solid var(--border-glass); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .ch-head-search { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+    .ch-head-search input { width: 220px; max-width: 48vw; padding: 6px 10px; font-size: .84rem; }
+    .ch-search-count { font-size: .76rem; color: var(--text-dim); white-space: nowrap; }
+    .ch-conv-body { flex: 1; min-height: 0; display: flex; position: relative; }
+    .ch-msgs { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 8px; position: relative; }
+    .ch-day-sep { margin: 18px 0 6px; display: flex; align-items: center; gap: 10px; color: #94a3b8; font-size: .78rem; font-weight: 700; }
+    .ch-day-sep:first-child { margin-top: 2px; }
+    .ch-day-sep::before, .ch-day-sep::after { content: ''; flex: 1; height: 1px; background: rgba(148,163,184,0.22); }
+    .ch-day-sep span { padding: 3px 10px; border-radius: 999px; background: rgba(15,23,42,0.75); border: 1px solid rgba(148,163,184,0.28); white-space: nowrap; }
+    .ch-day-tabs { width: 68px; flex-shrink: 0; border-left: 1px solid var(--border-glass); background: rgba(15,23,42,0.42); display: none; flex-direction: column; gap: 4px; padding: 8px 6px 8px 0; overflow-y: auto; }
+    .ch-day-tabs.show { display: flex; }
+    .ch-day-tabs-inner { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
+    .ch-day-tab { background: rgba(255,255,255,0.08); color: #cbd5e1; border: 1px solid rgba(255,255,255,0.16); border-left: none; border-radius: 0 8px 8px 0; padding: 6px 4px; font-size: .74rem; font-weight: 700; text-align: center; cursor: pointer; transition: all .15s; white-space: nowrap; }
+    .ch-day-tab:hover { background: rgba(56,189,248,0.2); color: #fff; }
+    .ch-day-tab.active { background: linear-gradient(135deg, #00d2ff, #0284c7); color: #04111d; border-color: #38bdf8; box-shadow: 0 2px 10px rgba(0,210,255,0.35); }
+    .ch-day-tab.today:not(.active) { border-color: rgba(56,189,248,0.5); color: #38bdf8; }
+    mark.ch-hit { background: #fde047; color: #0f172a; border-radius: 3px; padding: 0 2px; }
+    .ch-file-link { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 5px 10px; border-radius: 8px; background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.35); color: #38bdf8; font-size: .84rem; font-weight: 600; text-decoration: none; }
+    .ch-file-link:hover { background: rgba(56,189,248,0.25); color: #bae6fd; }
     .ch-msg { max-width: 70%; padding: 10px 14px; border-radius: 14px; background: rgba(255,255,255,0.06); white-space: pre-wrap; word-break: break-word; font-size: .92rem; }
     .ch-msg.mine { align-self: flex-end; background: rgba(0,210,255,0.16); border: 1px solid rgba(0,210,255,0.25); }
     .ch-time { display: block; color: var(--text-dim); font-size: .7rem; margin-top: 4px; }
@@ -213,8 +324,13 @@ if ($api === 'send' && $_SERVER['REQUEST_METHOD'] === 'POST') {
           <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm ch-back" onclick="closePeer()">←</button>
           <span class="ch-sub">Selecione uma pessoa para conversar.</span>
         </div>
-        <div class="ch-msgs" id="chMsgs"><div class="ch-empty">💬 Suas conversas aparecem aqui.<br>As mensagens também chegam no app Desktop.</div></div>
+        <div class="ch-conv-body">
+          <div class="ch-msgs" id="chMsgs"><div class="ch-empty">💬 Suas conversas aparecem aqui.<br>As mensagens também chegam no app Desktop.</div></div>
+          <aside class="ch-day-tabs" id="chDayTabs" aria-label="Navegação por data"></aside>
+        </div>
         <form class="ch-form" id="chForm" style="display: none;">
+          <input type="file" id="chFile" style="display: none;">
+          <button type="button" class="sr-btn sr-btn-secondary" id="chAttachBtn" title="Anexar documento">📎</button>
           <textarea class="sr-input" id="chText" placeholder="Escreva uma mensagem… (Enter envia, Shift+Enter quebra linha)" maxlength="4000"></textarea>
           <button type="submit" class="sr-btn sr-btn-primary">Enviar</button>
         </form>
@@ -226,10 +342,42 @@ if ($api === 'send' && $_SERVER['REQUEST_METHOD'] === 'POST') {
   (function () {
     var CSRF = <?= json_encode(csrf_token()) ?>;
     var contacts = [], peer = null, lastId = 0, timer = null;
+    var allMsgs = [], msgQuery = '', activeDay = '';
     var aiAbortCtrl = null, aiWaiting = false, aiWaitEl = null;
     var $ = function (id) { return document.getElementById(id); };
     function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
     function initial(n) { return esc((n || '?').trim().charAt(0).toUpperCase()); }
+    function todayKey() {
+      var d = new Date();
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    function yesterdayKey() {
+      var d = new Date(Date.now() - 86400000);
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    function fmtDayLong(k) {
+      if (!k || k.length < 10) return 'Sem data';
+      var p = k.split('-');
+      var br = p[2] + '/' + p[1] + '/' + p[0];
+      if (k === todayKey()) return br + ' · Hoje';
+      if (k === yesterdayKey()) return br + ' · Ontem';
+      return br;
+    }
+    function fmtDayShort(k) {
+      if (!k || k.length < 10) return '--/--';
+      var p = k.split('-');
+      return p[2] + '/' + p[1];
+    }
+    function highlightEsc(text, q) {
+      var raw = text == null ? '' : String(text);
+      if (!q) return esc(raw);
+      var low = raw.toLowerCase(), ql = q.toLowerCase(), out = '', idx = 0, pos;
+      while ((pos = low.indexOf(ql, idx)) >= 0) {
+        out += esc(raw.slice(idx, pos)) + '<mark class="ch-hit">' + esc(raw.slice(pos, pos + ql.length)) + '</mark>';
+        idx = pos + ql.length;
+      }
+      return out + esc(raw.slice(idx));
+    }
 
     function hideAiWait() {
       aiWaiting = false;
@@ -273,8 +421,28 @@ if ($api === 'send' && $_SERVER['REQUEST_METHOD'] === 'POST') {
       if (!peer) return;
       var statusTxt = peer.online ? '<span style="color:#4ade80;">● Online</span>' : '<span style="color:#94a3b8;">● Offline</span>';
       $('chHead').innerHTML = '<button type="button" class="sr-btn sr-btn-secondary sr-btn-sm ch-back" onclick="closePeer()">←</button>' +
-        '<div class="ch-avatar' + (peer.is_ai ? ' ai' : '') + '">' + (peer.is_ai ? '🤖' : initial(peer.name)) + '<span class="ch-dot' + (peer.online ? ' on' : '') + '"></span></div>' +
-        '<div style="min-width:0"><div class="ch-name">' + esc(peer.name) + '</div><div class="ch-sub">' + statusTxt + ' · ' + (peer.is_ai ? 'Responde automaticamente' : esc(peer.email)) + '</div></div>';
+        '<div class="ch-avatar' + (peer.is_ai ? ' ai' : '') + '">' + (peer.is_ai ? '🤖' : initial(peer.name)) + '<span class="ch-dot' + (peer.online ? ' on' : '') + '" id="chHeadDot"></span></div>' +
+        '<div style="min-width:0"><div class="ch-name">' + esc(peer.name) + '</div><div class="ch-sub" id="chHeadSub">' + statusTxt + ' · ' + (peer.is_ai ? 'Responde automaticamente' : esc(peer.email)) + '</div></div>' +
+        '<div class="ch-head-search">' +
+          '<input type="search" class="sr-input" id="chMsgSearch" placeholder="🔍 Buscar palavra-chave…" value="' + esc(msgQuery) + '">' +
+          '<span class="ch-search-count" id="chMsgSearchCount"></span>' +
+        '</div>';
+      var inp = $('chMsgSearch');
+      if (inp) {
+        inp.addEventListener('input', function () {
+          msgQuery = inp.value.trim();
+          renderConversation(false);
+        });
+      }
+    }
+    function updateHeadStatus() {
+      if (!peer) return;
+      var dot = $('chHeadDot'), sub = $('chHeadSub');
+      if (dot) dot.className = 'ch-dot' + (peer.online ? ' on' : '');
+      if (sub) {
+        var statusTxt = peer.online ? '<span style="color:#4ade80;">● Online</span>' : '<span style="color:#94a3b8;">● Offline</span>';
+        sub.innerHTML = statusTxt + ' · ' + (peer.is_ai ? 'Responde automaticamente' : esc(peer.email));
+      }
     }
     function loadContacts() {
       return fetch('chat.php?api=contacts', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
@@ -282,32 +450,136 @@ if ($api === 'send' && $_SERVER['REQUEST_METHOD'] === 'POST') {
           contacts = d.contacts;
           if (peer) {
             var updated = contacts.filter(function (c) { return c.id === peer.id; })[0];
-            if (updated) { peer.online = updated.online; renderHead(); }
+            if (updated) { peer.online = updated.online; updateHeadStatus(); }
           }
           renderContacts();
         }
       }).catch(function () {});
     }
-    function addMsgs(msgs, reset) {
+    function syncActiveDayTab() {
+      var box = $('chMsgs'), tabsBox = $('chDayTabs');
+      if (!box || !tabsBox) return;
+      var seps = box.querySelectorAll('.ch-day-sep');
+      if (!seps.length) return;
+      var top = box.scrollTop + 24;
+      var current = seps[0].dataset.day || '';
+      for (var i = 0; i < seps.length; i++) {
+        if (seps[i].offsetTop <= top) current = seps[i].dataset.day || current;
+      }
+      if (current && current !== activeDay) {
+        activeDay = current;
+        var btns = tabsBox.querySelectorAll('.ch-day-tab');
+        for (var j = 0; j < btns.length; j++) {
+          btns[j].classList.toggle('active', btns[j].dataset.day === activeDay);
+        }
+      }
+    }
+    function scrollToDay(dayKey) {
       var box = $('chMsgs');
-      if (reset) box.innerHTML = '';
-      var atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-      msgs.forEach(function (m) {
-        lastId = Math.max(lastId, m.id);
+      var sep = box.querySelector('.ch-day-sep[data-day="' + dayKey + '"]');
+      if (!sep) return;
+      activeDay = dayKey;
+      box.scrollTo({ top: Math.max(0, sep.offsetTop - 8), behavior: 'smooth' });
+      var btns = $('chDayTabs').querySelectorAll('.ch-day-tab');
+      for (var j = 0; j < btns.length; j++) {
+        btns[j].classList.toggle('active', btns[j].dataset.day === dayKey);
+      }
+    }
+    function renderConversation(scrollToBottom) {
+      var box = $('chMsgs'), tabsBox = $('chDayTabs'), cntEl = $('chMsgSearchCount');
+      var q = msgQuery.toLowerCase();
+      var filtered = !q ? allMsgs : allMsgs.filter(function (m) {
+        return (m.message || '').toLowerCase().indexOf(q) >= 0 ||
+               (m.attachment_name || '').toLowerCase().indexOf(q) >= 0 ||
+               (m.sender_name || '').toLowerCase().indexOf(q) >= 0;
+      });
+      if (cntEl) {
+        cntEl.textContent = q ? (filtered.length + ' resultado(s)') : '';
+      }
+      box.innerHTML = '';
+      var days = [], lastDay = '';
+      filtered.forEach(function (m) {
+        var dayKey = (m.created_at || '').substring(0, 10) || 'sem-data';
+        if (dayKey !== lastDay) {
+          lastDay = dayKey;
+          days.push(dayKey);
+          var sep = document.createElement('div');
+          sep.className = 'ch-day-sep';
+          sep.dataset.day = dayKey;
+          sep.innerHTML = '<span>📅 ' + esc(fmtDayLong(dayKey)) + '</span>';
+          box.appendChild(sep);
+        }
         var el = document.createElement('div');
         el.className = 'ch-msg' + (m.mine ? ' mine' : '');
-        el.innerHTML = esc(m.message) + (m.attachment_name ? '<br>📎 ' + esc(m.attachment_name) : '') +
-          '<span class="ch-time">' + (m.mine ? '' : esc(m.sender_name) + ' · ') + esc((m.created_at || '').substring(0, 16)) + '</span>';
+        var attHtml = '';
+        if (m.attachment_name) {
+          attHtml = m.attachment_available !== false
+            ? '<br><a class="ch-file-link" href="chat.php?api=download&amp;id=' + encodeURIComponent(m.id) + '" download="' + esc(m.attachment_name) + '">📎 ' + highlightEsc(m.attachment_name, msgQuery) + ' (baixar)</a>'
+            : '<br><span class="ch-time">📎 ' + highlightEsc(m.attachment_name, msgQuery) + ' (expirado após 30 dias)</span>';
+        }
+        el.innerHTML = highlightEsc(m.message, msgQuery) + attHtml +
+          '<span class="ch-time">' + (m.mine ? '' : esc(m.sender_name) + ' · ') + esc((m.created_at || '').substring(11, 16) || (m.created_at || '').substring(0, 16)) + '</span>';
         box.appendChild(el);
       });
-      if (reset && !msgs.length && !aiWaiting) box.innerHTML = '<div class="ch-empty">Nenhuma mensagem ainda. Diga olá!</div>';
+      if (!filtered.length && !aiWaiting) {
+        box.innerHTML = q
+          ? '<div class="ch-empty">Nenhuma mensagem encontrada para "' + esc(msgQuery) + '".</div>'
+          : '<div class="ch-empty">Nenhuma mensagem ainda. Diga olá!</div>';
+      }
       if (aiWaiting && aiWaitEl) box.appendChild(aiWaitEl);
-      if (reset || atBottom) box.scrollTop = box.scrollHeight;
+
+      if (days.length > 0) {
+        var tk = todayKey();
+        if (!activeDay || days.indexOf(activeDay) < 0) activeDay = days[days.length - 1];
+        var inner = document.createElement('div');
+        inner.className = 'ch-day-tabs-inner';
+        days.forEach(function (dk) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ch-day-tab' + (dk === tk ? ' today' : '') + (dk === activeDay ? ' active' : '');
+          btn.dataset.day = dk;
+          btn.title = fmtDayLong(dk);
+          btn.textContent = fmtDayShort(dk);
+          btn.addEventListener('click', function () { scrollToDay(dk); });
+          inner.appendChild(btn);
+        });
+        tabsBox.innerHTML = '';
+        tabsBox.appendChild(inner);
+        tabsBox.classList.add('show');
+      } else {
+        tabsBox.innerHTML = '';
+        tabsBox.classList.remove('show');
+      }
+
+      if (scrollToBottom) {
+        box.scrollTop = box.scrollHeight;
+        syncActiveDayTab();
+      }
     }
+    function addMsgs(msgs, reset) {
+      var box = $('chMsgs');
+      var atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      if (reset) {
+        allMsgs = [];
+        lastId = 0;
+        activeDay = '';
+      }
+      var seen = {};
+      allMsgs.forEach(function (m) { seen[m.id] = true; });
+      msgs.forEach(function (m) {
+        lastId = Math.max(lastId, m.id);
+        if (!seen[m.id]) {
+          seen[m.id] = true;
+          allMsgs.push(m);
+        }
+      });
+      renderConversation(reset || atBottom);
+    }
+    $('chMsgs').addEventListener('scroll', syncActiveDayTab);
     function poll() {
       if (!peer) return;
       fetch('chat.php?api=messages&peer=' + peer.id + '&after=' + lastId, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
-        if (d.ok && d.messages.length) { if ($('chMsgs').querySelector('.ch-empty')) $('chMsgs').innerHTML = ''; addMsgs(d.messages, false); }
+        if (d.ok && d.messages.length) { addMsgs(d.messages, false); }
       }).catch(function () {});
     }
     function openPeer(id) {
@@ -316,6 +588,7 @@ if ($api === 'send' && $_SERVER['REQUEST_METHOD'] === 'POST') {
       if (!peer) return;
       window.__srActiveChatPeerId = peer.id;
       lastId = 0; peer.unread = 0;
+      msgQuery = ''; activeDay = ''; allMsgs = [];
       $('chWrap').classList.add('has-peer');
       renderHead();
       $('chForm').style.display = 'flex';
@@ -326,10 +599,51 @@ if ($api === 'send' && $_SERVER['REQUEST_METHOD'] === 'POST') {
       try { history.replaceState(null, '', 'chat.php?peer=' + peer.id); } catch (e) {}
       $('chText').focus();
     }
-    window.closePeer = function () { stopAiWait(); peer = null; window.__srActiveChatPeerId = 0; $('chWrap').classList.remove('has-peer'); renderContacts(); };
+    window.closePeer = function () {
+      stopAiWait(); peer = null; window.__srActiveChatPeerId = 0;
+      allMsgs = []; msgQuery = ''; activeDay = '';
+      $('chDayTabs').innerHTML = ''; $('chDayTabs').classList.remove('show');
+      $('chWrap').classList.remove('has-peer'); renderContacts();
+    };
     $('chList').addEventListener('click', function (e) { var c = e.target.closest('.ch-contact'); if (c) openPeer(parseInt(c.dataset.id, 10)); });
     $('chSearch').addEventListener('input', renderContacts);
     $('chText').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('chForm').requestSubmit(); } });
+    $('chAttachBtn').addEventListener('click', function () {
+      if (!peer) return;
+      $('chFile').value = '';
+      $('chFile').click();
+    });
+    $('chFile').addEventListener('change', function () {
+      var f = $('chFile').files && $('chFile').files[0];
+      if (!f || !peer) return;
+      var caption = $('chText').value.trim();
+      var body = new FormData();
+      body.append('csrf', CSRF);
+      body.append('peer', peer.id);
+      body.append('message', caption);
+      body.append('file', f);
+      $('chText').value = '';
+      var isAiPeer = !!peer.is_ai;
+      var fetchOpts = { method: 'POST', body: body };
+      if (isAiPeer) {
+        stopAiWait();
+        showAiWait();
+        if (typeof AbortController !== 'undefined') {
+          aiAbortCtrl = new AbortController();
+          fetchOpts.signal = aiAbortCtrl.signal;
+        }
+        setTimeout(poll, 350);
+      }
+      fetch('chat.php?api=upload', fetchOpts).then(function (r) { return r.json(); }).then(function (d) {
+        if (isAiPeer) hideAiWait();
+        if (!d.ok) alert('Não foi possível enviar o arquivo: ' + (d.error || 'erro'));
+        poll();
+      }).catch(function (err) {
+        if (isAiPeer) hideAiWait();
+        if (err && err.name === 'AbortError') return;
+        alert('Falha ao enviar o arquivo.');
+      });
+    });
     $('chForm').addEventListener('submit', function (e) {
       e.preventDefault();
       var text = $('chText').value.trim();

@@ -255,9 +255,112 @@ function doctor_ai_call(array $cfg, array $messages): array
 }
 
 /**
+ * Extrai texto legível de um documento anexado para análise pela IA.
+ */
+function doctor_ai_extract_document_text(string $filePath, string $origName = '', int $maxChars = 24000): array
+{
+    if (!is_file($filePath) || !is_readable($filePath)) {
+        return ['ok' => false, 'text' => '', 'note' => 'Arquivo não encontrado para leitura.'];
+    }
+    $name = $origName !== '' ? $origName : basename($filePath);
+    $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+    $text = '';
+
+    $plainExts = [
+        'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'xml', 'html', 'htm',
+        'sql', 'log', 'ini', 'conf', 'cfg', 'yaml', 'yml', 'env',
+        'php', 'pas', 'lpr', 'lfm', 'js', 'ts', 'css', 'py', 'sh', 'bat', 'c', 'cpp', 'h', 'java', 'rtf'
+    ];
+
+    if (in_array($ext, $plainExts, true) || $ext === '') {
+        $raw = (string)@file_get_contents($filePath, false, null, 0, 524288);
+        if ($ext === 'rtf') {
+            $raw = preg_replace('/\{\\\\[^{}]+\}|\\\\[a-z]+\d*\s?|[{}]/i', ' ', $raw);
+        }
+        if ($raw !== '' && !preg_match('//u', $raw)) {
+            $raw = function_exists('mb_convert_encoding') ? mb_convert_encoding($raw, 'UTF-8', 'ISO-8859-1,Windows-1252') : $raw;
+        }
+        $text = trim((string)$raw);
+    } elseif (in_array($ext, ['docx', 'odt', 'ods', 'odp', 'xlsx', 'pptx'], true) && class_exists('ZipArchive')) {
+        $zip = new ZipArchive();
+        if ($zip->open($filePath) === true) {
+            $chunks = [];
+            if ($ext === 'docx') {
+                $xml = $zip->getFromName('word/document.xml');
+                if (is_string($xml)) $chunks[] = $xml;
+            } elseif (in_array($ext, ['odt', 'ods', 'odp'], true)) {
+                $xml = $zip->getFromName('content.xml');
+                if (is_string($xml)) $chunks[] = $xml;
+            } elseif ($ext === 'xlsx') {
+                $shared = $zip->getFromName('xl/sharedStrings.xml');
+                if (is_string($shared)) $chunks[] = $shared;
+                for ($i = 1; $i <= 10; $i++) {
+                    $sheet = $zip->getFromName("xl/worksheets/sheet{$i}.xml");
+                    if (!is_string($sheet)) break;
+                    $chunks[] = $sheet;
+                }
+            } elseif ($ext === 'pptx') {
+                for ($i = 1; $i <= 40; $i++) {
+                    $slide = $zip->getFromName("ppt/slides/slide{$i}.xml");
+                    if (!is_string($slide)) break;
+                    $chunks[] = $slide;
+                }
+            }
+            $zip->close();
+            if ($chunks) {
+                $joined = implode("\n", $chunks);
+                $joined = preg_replace('/<\/(w:p|text:p|p|row|tr|si)>/i', "\n", $joined);
+                $text = trim(html_entity_decode(strip_tags((string)$joined), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                $text = (string)preg_replace('/[ \t]+/', ' ', $text);
+                $text = (string)preg_replace('/\n{3,}/', "\n\n", $text);
+            }
+        }
+    } elseif ($ext === 'pdf') {
+        if (function_exists('exec')) {
+            $out = [];
+            $ret = 1;
+            @exec('pdftotext -enc UTF-8 ' . escapeshellarg($filePath) . ' - 2>/dev/null', $out, $ret);
+            if ($ret === 0 && !empty($out)) {
+                $text = trim(implode("\n", $out));
+            }
+        }
+        if ($text === '') {
+            $raw = (string)@file_get_contents($filePath, false, null, 0, 2097152);
+            $parts = [];
+            if (preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $raw, $m)) {
+                foreach ($m[1] as $stream) {
+                    $dec = @gzuncompress($stream);
+                    if ($dec === false) $dec = @gzinflate($stream);
+                    $src = is_string($dec) ? $dec : $stream;
+                    if (preg_match_all('/\(([^()\\\\]*(?:\\\\.[^()\\\\]*)*)\)\s*Tj/s', $src, $tm)) {
+                        foreach ($tm[1] as $t) $parts[] = stripcslashes($t);
+                    }
+                }
+            }
+            $text = trim(implode(' ', $parts));
+        }
+        if ($text === '') {
+            return ['ok' => false, 'text' => '', 'note' => 'PDF sem texto extraível (pode ser imagem digitalizada ou protegido).'];
+        }
+    } else {
+        return ['ok' => false, 'text' => '', 'note' => 'Formato .' . $ext . ' não suportado para extração direta de texto.'];
+    }
+
+    if ($text === '') {
+        return ['ok' => false, 'text' => '', 'note' => 'Documento vazio ou sem texto legível.'];
+    }
+    if (function_exists('mb_strlen') && mb_strlen($text, 'UTF-8') > $maxChars) {
+        $text = mb_substr($text, 0, $maxChars, 'UTF-8') . "\n...[conteúdo truncado]";
+    } elseif (strlen($text) > $maxChars) {
+        $text = substr($text, 0, $maxChars) . "\n...[conteúdo truncado]";
+    }
+    return ['ok' => true, 'text' => $text, 'note' => ''];
+}
+
+/**
  * Gera e persiste a resposta do Doctor em direct_messages.
  */
-function doctor_ai_reply(PDO $pdo, int $doctorId, int $userId, string $userMessage): ?array
+function doctor_ai_reply(PDO $pdo, int $doctorId, int $userId, string $userMessage, ?string $attachmentPath = null, string $attachmentName = ''): ?array
 {
     $cfg = doctor_ai_load_config($pdo);
     if (empty($cfg['enabled'])) {
@@ -271,7 +374,7 @@ function doctor_ai_reply(PDO $pdo, int $doctorId, int $userId, string $userMessa
 
     // Carrega últimas 12 mensagens da conversa para contexto
     $q = $pdo->prepare("
-        SELECT sender_id, message
+        SELECT id, sender_id, message, attachment_name
         FROM direct_messages
         WHERE (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)
         ORDER BY id DESC
@@ -279,15 +382,34 @@ function doctor_ai_reply(PDO $pdo, int $doctorId, int $userId, string $userMessa
     ");
     $q->execute([$userId, $doctorId, $doctorId, $userId]);
     $hist = array_reverse($q->fetchAll());
-    foreach ($hist as $h) {
+
+    $docAppendix = '';
+    if ($attachmentPath !== null && $attachmentPath !== '' && is_file($attachmentPath)) {
+        $docName = $attachmentName !== '' ? $attachmentName : basename($attachmentPath);
+        $extRes = doctor_ai_extract_document_text($attachmentPath, $docName);
+        if ($extRes['ok']) {
+            $docAppendix = "\n\n[Documento anexado: {$docName}]\nAnalise o conteúdo do documento abaixo e responda de forma clara ao usuário:\n---\n" . $extRes['text'] . "\n---";
+        } else {
+            $docAppendix = "\n\n[Documento anexado: {$docName} — " . $extRes['note'] . ']';
+        }
+    }
+
+    $lastIdx = count($hist) - 1;
+    foreach ($hist as $idx => $h) {
+        $content = (string)$h['message'];
+        if ($idx === $lastIdx && (int)$h['sender_id'] === $userId && $docAppendix !== '') {
+            $content .= $docAppendix;
+        } elseif (!empty($h['attachment_name']) && (int)$h['sender_id'] === $userId) {
+            $content .= "\n[Anexo: " . (string)$h['attachment_name'] . ']';
+        }
         $messages[] = [
             'role' => ((int)$h['sender_id'] === $doctorId) ? 'assistant' : 'user',
-            'content' => (string)$h['message'],
+            'content' => $content,
         ];
     }
 
     if (empty($hist)) {
-        $messages[] = ['role' => 'user', 'content' => $userMessage];
+        $messages[] = ['role' => 'user', 'content' => $userMessage . $docAppendix];
     }
 
     $res = doctor_ai_call($cfg, $messages);

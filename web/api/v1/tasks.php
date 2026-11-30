@@ -36,7 +36,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $tasks = [];
 try {
     $st = $pdo->prepare("
-        SELECT t.id, t.portal_id, t.title, t.status, t.priority, t.due_date, t.assigned_to,
+        SELECT t.id, t.portal_id, t.title, t.description, t.status, t.priority, t.progress, t.start_date, t.due_date, t.assigned_to,
                p.name AS portal_name, p.slug AS portal_slug,
                au.name AS assignee_name
         FROM portal_tasks t
@@ -58,8 +58,11 @@ try {
             'portal_name'   => (string)$row['portal_name'],
             'portal_slug'   => (string)$row['portal_slug'],
             'title'         => (string)$row['title'],
+            'description'   => (string)($row['description'] ?? ''),
             'status'        => (string)$row['status'],
             'priority'      => (string)$row['priority'],
+            'progress'      => (int)($row['progress'] ?? 0),
+            'start_date'    => (string)($row['start_date'] ?? ''),
             'due_date'      => (string)($row['due_date'] ?? ''),
             'assigned_to'   => (int)($row['assigned_to'] ?? 0),
             'assignee_name' => (string)($row['assignee_name'] ?? ''),

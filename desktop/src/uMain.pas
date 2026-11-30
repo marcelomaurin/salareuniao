@@ -7,7 +7,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
   Menus, LCLType, LCLIntf, Types, StrUtils, uAppLog, uIcqTheme, uApiClient, uAIAssistant, uMeetingView,
-  uDirectChat, uNotifyHint, uMediaSettings, uSipClient, uConferenceBrowser, uBroadcastRoom;
+  uDirectChat, uNotifyHint, uMediaSettings, uSipClient, uConferenceBrowser, uBroadcastRoom, uTaskView, uPortalDocsView, uPortalListsView;
 
 type
   TListEntryKind = (lekGroupHeader, lekPortalHeader, lekPortalLink, lekRoom, lekUser, lekTask);
@@ -725,7 +725,10 @@ var
 var
   R: TRoomItem;
   U: TUserContact;
-  N: Integer;
+  N, SavedTop, SavedSel, SavedId, NewSel: Integer;
+  SavedKind: TListEntryKind;
+  SavedKey, SavedSub: string;
+  HasSavedSel, Matched: Boolean;
 begin
   Filter := LowerCase(Trim(EdtSearch.Text));
   SetLength(OpenArr, 0);
@@ -771,6 +774,30 @@ begin
     UsersArr[N] := U;
   end;
 
+  SavedTop := LstRooms.TopIndex;
+  SavedSel := LstRooms.ItemIndex;
+  HasSavedSel := (SavedSel >= 0) and (SavedSel < Length(FEntries));
+  SavedKind := lekGroupHeader;
+  SavedId := 0;
+  SavedKey := '';
+  SavedSub := '';
+  if HasSavedSel then
+  begin
+    SavedKind := FEntries[SavedSel].Kind;
+    SavedKey := FEntries[SavedSel].GroupKey;
+    case SavedKind of
+      lekRoom: SavedId := FEntries[SavedSel].Room.Id;
+      lekUser: SavedId := FEntries[SavedSel].User.Id;
+      lekTask: SavedId := FEntries[SavedSel].Task.Id;
+      lekPortalLink:
+      begin
+        SavedKey := FEntries[SavedSel].PortalSlug;
+        SavedSub := FEntries[SavedSel].PortalPage;
+      end;
+      lekPortalHeader: SavedKey := FEntries[SavedSel].PortalSlug;
+    end;
+  end;
+
   LstRooms.Items.BeginUpdate;
   try
     LstRooms.Items.Clear;
@@ -781,6 +808,39 @@ begin
     AddPortalsGroup;
     AddTasksGroup;
     AddUserGroup('users', 'Usuários / Chat', UsersArr);
+
+    NewSel := -1;
+    if HasSavedSel then
+    begin
+      for I := 0 to High(FEntries) do
+      begin
+        if FEntries[I].Kind <> SavedKind then
+          Continue;
+        Matched := False;
+        case SavedKind of
+          lekGroupHeader: Matched := FEntries[I].GroupKey = SavedKey;
+          lekPortalHeader: Matched := FEntries[I].PortalSlug = SavedKey;
+          lekPortalLink: Matched := (FEntries[I].PortalSlug = SavedKey) and (FEntries[I].PortalPage = SavedSub);
+          lekRoom: Matched := FEntries[I].Room.Id = SavedId;
+          lekUser: Matched := FEntries[I].User.Id = SavedId;
+          lekTask: Matched := FEntries[I].Task.Id = SavedId;
+        end;
+        if Matched then
+        begin
+          NewSel := I;
+          Break;
+        end;
+      end;
+    end;
+
+    if (NewSel >= 0) and (NewSel < LstRooms.Items.Count) then
+      LstRooms.ItemIndex := NewSel;
+    if LstRooms.Items.Count > 0 then
+    begin
+      if SavedTop < 0 then SavedTop := 0;
+      if SavedTop >= LstRooms.Items.Count then SavedTop := LstRooms.Items.Count - 1;
+      LstRooms.TopIndex := SavedTop;
+    end;
   finally
     LstRooms.Items.EndUpdate;
   end;
@@ -972,12 +1032,41 @@ begin
   else if FEntries[Idx].Kind = lekPortalLink then
   begin
     if FEntries[Idx].PortalSlug <> '' then
-      OpenURL(ApiClient.BaseUrl + '/portal_view.php?site=' + FEntries[Idx].PortalSlug + '&p=' + FEntries[Idx].PortalPage);
+    begin
+      if FEntries[Idx].PortalPage = 'docs' then
+      begin
+        with TFormPortalDocsView.CreateNew(Self) do
+        try
+          LoadPortal(FEntries[Idx].PortalSlug, FEntries[Idx].PortalSlug);
+          ShowModal;
+        finally
+          Free;
+        end;
+      end
+      else if FEntries[Idx].PortalPage = 'lists' then
+      begin
+        with TFormPortalListsView.CreateNew(Self) do
+        try
+          LoadPortal(FEntries[Idx].PortalSlug, FEntries[Idx].PortalSlug);
+          ShowModal;
+        finally
+          Free;
+        end;
+      end
+      else
+        OpenURL(ApiClient.BaseUrl + '/portal_view.php?site=' + FEntries[Idx].PortalSlug + '&p=' + FEntries[Idx].PortalPage);
+    end;
   end
   else if FEntries[Idx].Kind = lekTask then
   begin
-    if FEntries[Idx].Task.PortalSlug <> '' then
-      OpenURL(ApiClient.BaseUrl + '/portal_view.php?site=' + FEntries[Idx].Task.PortalSlug + '&p=tasks');
+    with TFormTaskView.CreateNew(Self) do
+    try
+      LoadTask(FEntries[Idx].Task);
+      if ShowModal = mrOk then
+        LoadRoomsFromServer;
+    finally
+      Free;
+    end;
   end;
 end;
 

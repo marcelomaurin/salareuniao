@@ -98,9 +98,12 @@ if (strlen($rawData) > 15 * 1024 * 1024) {
     api_json(['ok' => false, 'error' => 'file_too_large'], 422);
 }
 
-$chk = $pdo->prepare("SELECT id FROM users WHERE id = ? AND active = 1 LIMIT 1");
+$hasAi = true;
+try { $pdo->query("SELECT is_ai FROM users WHERE 1 = 0"); } catch (Throwable $e) { $hasAi = false; }
+$chk = $pdo->prepare("SELECT id" . ($hasAi ? ", is_ai" : "") . " FROM users WHERE id = ? AND active = 1 LIMIT 1");
 $chk->execute([$peerId]);
-if (!$chk->fetch()) {
+$peerRow = $chk->fetch();
+if (!$peerRow) {
     api_json(['ok' => false, 'error' => 'user_not_found'], 404);
 }
 
@@ -122,6 +125,21 @@ $ins = $pdo->prepare("
 $ins->execute([$myId, $peerId, $msgText, mb_substr($origName, 0, 255), $storedName, $size]);
 $newId = (int)$pdo->lastInsertId();
 
+if (is_file(__DIR__ . '/../../lib/attachment_cleanup.php')) {
+    require_once __DIR__ . '/../../lib/attachment_cleanup.php';
+    salareuniao_cleanup_old_attachments($pdo, 30, false);
+}
+
+$aiReply = null;
+if (!empty($peerRow['is_ai']) && is_file(__DIR__ . '/../../lib/doctor_ai.php')) {
+    require_once __DIR__ . '/../../lib/doctor_ai.php';
+    try {
+        $aiReply = doctor_ai_reply($pdo, $peerId, $myId, $msgText, $destPath, $origName);
+    } catch (Throwable $e) {
+        error_log('dm_file doctor: ' . $e->getMessage());
+    }
+}
+
 api_json([
     'ok' => true,
     'message' => [
@@ -134,4 +152,5 @@ api_json([
         'attachment_size' => $size,
         'created_at' => date('Y-m-d H:i:s'),
     ],
+    'ai_reply' => $aiReply,
 ], 201);

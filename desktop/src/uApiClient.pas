@@ -75,12 +75,56 @@ type
     PortalName: string;
     PortalSlug: string;
     Title: string;
+    Description: string;
     Status: string;
     Priority: string;
+    Progress: Integer;
+    StartDate: string;
     DueDate: string;
     AssigneeName: string;
   end;
   TTaskArray = array of TTaskItem;
+
+  TPortalLibrary = record
+    Id: Integer;
+    Name: string;
+    Description: string;
+  end;
+  TPortalLibraryArray = array of TPortalLibrary;
+
+  TPortalFolder = record
+    Id: Integer;
+    LibraryId: Integer;
+    ParentId: Integer;
+    Name: string;
+  end;
+  TPortalFolderArray = array of TPortalFolder;
+
+  TPortalDoc = record
+    Id: Integer;
+    LibraryId: Integer;
+    FolderId: Integer;
+    OriginalName: string;
+    MimeType: string;
+    CreatedAt: string;
+    FileSize: Int64;
+  end;
+  TPortalDocArray = array of TPortalDoc;
+
+  TPortalListItemRow = record
+    Id: Integer;
+    Cells: array of string;
+    CreatedAt: string;
+  end;
+
+  TPortalList = record
+    Id: Integer;
+    Name: string;
+    Description: string;
+    Columns: array of string;
+    Items: array of TPortalListItemRow;
+  end;
+  TPortalListArray = array of TPortalList;
 
   TSipConfig = record
     Enabled: Boolean;
@@ -148,6 +192,10 @@ type
     function FetchUsers(out AError: string): Boolean;
     function FetchSites(out AError: string): Boolean;
     function FetchTasks(out AError: string): Boolean;
+    function UpdateTaskStatus(ATaskId: Integer; const AStatus: string; out AError: string): Boolean;
+    function FetchPortalDocs(const APortalSlug: string; out ALibs: TPortalLibraryArray; out AFolders: TPortalFolderArray; out ADocs: TPortalDocArray; out AError: string): Boolean;
+    function DownloadPortalDoc(const APortalSlug: string; ADocId: Integer; const ADestPath: string; out AError: string): Boolean;
+    function FetchPortalLists(const APortalSlug: string; out ALists: TPortalListArray; out AError: string): Boolean;
     function FetchSipConfig(out AError: string): Boolean;
     function FetchDirectMessages(APeerId, AAfterId: Integer; out AMessages: TDirectMessageArray; out AError: string): Boolean;
     function SendDirectMessage(APeerId: Integer; const AMessage: string; out AError: string): Boolean;
@@ -262,6 +310,7 @@ begin
 
   Url := FBaseUrl + '/api/v1/auth/login.php';
   Http := CreateHttpClient;
+  Http.IOTimeout := 300000;
   ReqObj := TJSONObject.Create;
   ReqStream := nil;
   JsonData := nil;
@@ -355,6 +404,7 @@ begin
   end;
 
   Http := CreateHttpClient;
+  Http.IOTimeout := 300000;
   ReqObj := TJSONObject.Create;
   ReqStream := nil;
   JsonData := nil;
@@ -641,8 +691,11 @@ begin
         FTasks[I].PortalName := TObj.Get('portal_name', '');
         FTasks[I].PortalSlug := TObj.Get('portal_slug', '');
         FTasks[I].Title := TObj.Get('title', '');
+        FTasks[I].Description := TObj.Get('description', '');
         FTasks[I].Status := TObj.Get('status', 'pendente');
         FTasks[I].Priority := TObj.Get('priority', 'media');
+        FTasks[I].Progress := TObj.Get('progress', 0);
+        FTasks[I].StartDate := TObj.Get('start_date', '');
         FTasks[I].DueDate := TObj.Get('due_date', '');
         FTasks[I].AssigneeName := TObj.Get('assignee_name', '');
       end;
@@ -650,6 +703,66 @@ begin
     Result := True;
   finally
     JsonData.Free;
+    Http.Free;
+  end;
+end;
+
+function TApiClient.UpdateTaskStatus(ATaskId: Integer; const AStatus: string; out AError: string): Boolean;
+var
+  Http: TFPHTTPClient;
+  PayloadObj, RespObj: TJSONObject;
+  JsonData: TJSONData;
+  ReqStream: TStringStream;
+  RespBody: string;
+begin
+  Result := False;
+  AError := '';
+  if not IsAuthenticated then
+  begin
+    AError := 'Usuário não autenticado.';
+    Exit;
+  end;
+
+  Http := CreateHttpClient;
+  PayloadObj := TJSONObject.Create;
+  JsonData := nil;
+  ReqStream := nil;
+  try
+    PayloadObj.Add('action', 'status');
+    PayloadObj.Add('task_id', ATaskId);
+    PayloadObj.Add('status', AStatus);
+    ReqStream := TStringStream.Create(PayloadObj.AsJSON);
+    Http.RequestBody := ReqStream;
+    try
+      RespBody := Http.Post(FBaseUrl + '/api/v1/tasks.php');
+    except
+      on E: Exception do
+      begin
+        AError := 'Erro ao atualizar tarefa: ' + E.Message;
+        Exit;
+      end;
+    end;
+
+    JsonData := ParseJsonSafe(RespBody);
+    if not (JsonData is TJSONObject) then
+    begin
+      AError := 'Resposta inválida ao atualizar tarefa.';
+      Exit;
+    end;
+
+    RespObj := TJSONObject(JsonData);
+    if not RespObj.Get('ok', False) then
+    begin
+      AError := RespObj.Get('error', 'update_task_failed');
+      Exit;
+    end;
+    Result := True;
+  finally
+    if JsonData <> nil then
+      JsonData.Free;
+    if ReqStream <> nil then
+      ReqStream.Free;
+    PayloadObj.Free;
     Http.Free;
   end;
 end;
@@ -733,6 +846,7 @@ begin
   end;
 
   Http := CreateHttpClient;
+  Http.IOTimeout := 300000;
   ReqObj := TJSONObject.Create;
   ReqStream := nil;
   JsonData := nil;
@@ -1014,6 +1128,7 @@ begin
   end;
 
   Http := CreateHttpClient;
+  Http.IOTimeout := 300000;
   ReqObj := TJSONObject.Create;
   ReqStream := nil;
   JsonData := nil;
@@ -1127,6 +1242,7 @@ begin
     Exit;
 
   Http := CreateHttpClient;
+  Http.IOTimeout := 300000;
   ReqObj := TJSONObject.Create;
   ReqStream := nil;
   JsonData := nil;
@@ -1317,6 +1433,7 @@ begin
     Exit;
 
   Http := CreateHttpClient;
+  Http.IOTimeout := 300000;
   ReqObj := TJSONObject.Create;
   ReqStream := nil;
   JsonData := nil;
@@ -1480,6 +1597,7 @@ begin
     Exit;
 
   Http := CreateHttpClient;
+  Http.IOTimeout := 300000;
   ReqObj := TJSONObject.Create;
   ReqStream := nil;
   JsonData := nil;
@@ -1517,6 +1635,238 @@ begin
     JsonData.Free;
     ReqStream.Free;
     ReqObj.Free;
+    Http.Free;
+  end;
+end;
+
+function TApiClient.FetchPortalDocs(const APortalSlug: string;
+  out ALibs: TPortalLibraryArray; out AFolders: TPortalFolderArray;
+  out ADocs: TPortalDocArray; out AError: string): Boolean;
+var
+  Http: TFPHTTPClient;
+  RespBody: string;
+  JsonData: TJSONData;
+  RespObj, Obj: TJSONObject;
+  Arr: TJSONArray;
+  I: Integer;
+begin
+  Result := False;
+  AError := '';
+  SetLength(ALibs, 0);
+  SetLength(AFolders, 0);
+  SetLength(ADocs, 0);
+  if not IsAuthenticated then
+  begin
+    AError := 'Usuário não autenticado.';
+    Exit;
+  end;
+
+  Http := CreateHttpClient;
+  JsonData := nil;
+  try
+    try
+      RespBody := Http.Get(FBaseUrl + '/api/v1/portal_data.php?site=' + EncodeURLElement(APortalSlug) + '&type=docs');
+    except
+      on E: Exception do
+      begin
+        AError := 'Erro ao buscar documentos do portal: ' + E.Message;
+        Exit;
+      end;
+    end;
+
+    JsonData := ParseJsonSafe(RespBody);
+    if not (JsonData is TJSONObject) then
+    begin
+      AError := 'Resposta inválida ao listar documentos.';
+      Exit;
+    end;
+
+    RespObj := TJSONObject(JsonData);
+    if not RespObj.Get('ok', False) then
+    begin
+      AError := RespObj.Get('error', 'fetch_portal_docs_failed');
+      Exit;
+    end;
+
+    Arr := RespObj.Find('libraries', jtArray) as TJSONArray;
+    if Arr <> nil then
+    begin
+      SetLength(ALibs, Arr.Count);
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Obj := Arr.Objects[I];
+        ALibs[I].Id := Obj.Get('id', 0);
+        ALibs[I].Name := Obj.Get('name', '');
+        ALibs[I].Description := Obj.Get('description', '');
+      end;
+    end;
+
+    Arr := RespObj.Find('folders', jtArray) as TJSONArray;
+    if Arr <> nil then
+    begin
+      SetLength(AFolders, Arr.Count);
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Obj := Arr.Objects[I];
+        AFolders[I].Id := Obj.Get('id', 0);
+        AFolders[I].LibraryId := Obj.Get('library_id', 0);
+        AFolders[I].ParentId := Obj.Get('parent_id', 0);
+        AFolders[I].Name := Obj.Get('name', '');
+      end;
+    end;
+
+    Arr := RespObj.Find('documents', jtArray) as TJSONArray;
+    if Arr <> nil then
+    begin
+      SetLength(ADocs, Arr.Count);
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Obj := Arr.Objects[I];
+        ADocs[I].Id := Obj.Get('id', 0);
+        ADocs[I].LibraryId := Obj.Get('library_id', 0);
+        ADocs[I].FolderId := Obj.Get('folder_id', 0);
+        ADocs[I].OriginalName := Obj.Get('original_name', '');
+        ADocs[I].MimeType := Obj.Get('mime_type', '');
+        ADocs[I].CreatedAt := Obj.Get('created_at', '');
+        ADocs[I].FileSize := Obj.Get('file_size', Int64(0));
+      end;
+    end;
+
+    Result := True;
+  finally
+    if JsonData <> nil then
+      JsonData.Free;
+    Http.Free;
+  end;
+end;
+
+function TApiClient.DownloadPortalDoc(const APortalSlug: string; ADocId: Integer;
+  const ADestPath: string; out AError: string): Boolean;
+var
+  Http: TFPHTTPClient;
+  FS: TFileStream;
+  Dir: string;
+begin
+  Result := False;
+  AError := '';
+  if not IsAuthenticated then
+  begin
+    AError := 'Usuário não autenticado.';
+    Exit;
+  end;
+
+  Dir := ExtractFileDir(ADestPath);
+  if (Dir <> '') and (not DirectoryExists(Dir)) then
+    ForceDirectories(Dir);
+
+  Http := CreateHttpClient;
+  FS := TFileStream.Create(ADestPath, fmCreate);
+  try
+    try
+      Http.Get(FBaseUrl + '/api/v1/portal_data.php?site=' + EncodeURLElement(APortalSlug) + '&type=download_doc&doc_id=' + IntToStr(ADocId), FS);
+      Result := Http.ResponseStatusCode < 400;
+      if not Result then
+        AError := Format('Falha no download (HTTP %d).', [Http.ResponseStatusCode]);
+    except
+      on E: Exception do
+        AError := 'Erro ao baixar documento: ' + E.Message;
+    end;
+  finally
+    FS.Free;
+    Http.Free;
+  end;
+end;
+
+function TApiClient.FetchPortalLists(const APortalSlug: string;
+  out ALists: TPortalListArray; out AError: string): Boolean;
+var
+  Http: TFPHTTPClient;
+  RespBody: string;
+  JsonData: TJSONData;
+  RespObj, LObj, IObj: TJSONObject;
+  Arr, ColArr, ItemsArr, CellsArr: TJSONArray;
+  I, J, K: Integer;
+begin
+  Result := False;
+  AError := '';
+  SetLength(ALists, 0);
+  if not IsAuthenticated then
+  begin
+    AError := 'Usuário não autenticado.';
+    Exit;
+  end;
+
+  Http := CreateHttpClient;
+  JsonData := nil;
+  try
+    try
+      RespBody := Http.Get(FBaseUrl + '/api/v1/portal_data.php?site=' + EncodeURLElement(APortalSlug) + '&type=lists');
+    except
+      on E: Exception do
+      begin
+        AError := 'Erro ao buscar listas do portal: ' + E.Message;
+        Exit;
+      end;
+    end;
+
+    JsonData := ParseJsonSafe(RespBody);
+    if not (JsonData is TJSONObject) then
+    begin
+      AError := 'Resposta inválida ao listar listas.';
+      Exit;
+    end;
+
+    RespObj := TJSONObject(JsonData);
+    if not RespObj.Get('ok', False) then
+    begin
+      AError := RespObj.Get('error', 'fetch_portal_lists_failed');
+      Exit;
+    end;
+
+    Arr := RespObj.Find('lists', jtArray) as TJSONArray;
+    if Arr <> nil then
+    begin
+      SetLength(ALists, Arr.Count);
+      for I := 0 to Arr.Count - 1 do
+      begin
+        LObj := Arr.Objects[I];
+        ALists[I].Id := LObj.Get('id', 0);
+        ALists[I].Name := LObj.Get('name', '');
+        ALists[I].Description := LObj.Get('description', '');
+
+        ColArr := LObj.Find('columns', jtArray) as TJSONArray;
+        if ColArr <> nil then
+        begin
+          SetLength(ALists[I].Columns, ColArr.Count);
+          for J := 0 to ColArr.Count - 1 do
+            ALists[I].Columns[J] := ColArr.Strings[J];
+        end;
+
+        ItemsArr := LObj.Find('items', jtArray) as TJSONArray;
+        if ItemsArr <> nil then
+        begin
+          SetLength(ALists[I].Items, ItemsArr.Count);
+          for J := 0 to ItemsArr.Count - 1 do
+          begin
+            IObj := ItemsArr.Objects[J];
+            ALists[I].Items[J].Id := IObj.Get('id', 0);
+            ALists[I].Items[J].CreatedAt := IObj.Get('created_at', '');
+            CellsArr := IObj.Find('cells', jtArray) as TJSONArray;
+            if CellsArr <> nil then
+            begin
+              SetLength(ALists[I].Items[J].Cells, CellsArr.Count);
+              for K := 0 to CellsArr.Count - 1 do
+                ALists[I].Items[J].Cells[K] := CellsArr.Strings[K];
+            end;
+          end;
+        end;
+      end;
+    end;
+
+    Result := True;
+  finally
+    if JsonData <> nil then
+      JsonData.Free;
     Http.Free;
   end;
 end;

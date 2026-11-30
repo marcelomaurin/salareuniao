@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
-  LCLType, LCLIntf, Types, uIcqTheme, uApiClient, uNotifyHint;
+  LCLType, LCLIntf, Types, uIcqTheme, uApiClient, uNotifyHint, uFileSecurityPrompt;
 
 type
   TAttachmentRef = record
@@ -16,6 +16,8 @@ type
 
   TChatEntry = record
     MsgId: Integer;
+    DayKey: string;
+    IsDayDivider: Boolean;
     HeaderText: string;
     BodyText: string;
     IsIncoming: Boolean;
@@ -74,8 +76,18 @@ type
     FLastMsgId: Integer;
     FPendingAttachmentPath: string;
     FAttachments: array of TAttachmentRef;
+    FAllMessages: array of TChatEntry;
     FChatItems: array of TChatEntry;
+    FSearchQuery: string;
+    FPanelSearch: TPanel;
+    FEdtSearch: TEdit;
+    FLblSearchCount: TLabel;
+    FDayTabsPanel: TPanel;
     FOnCallRequested: TDirectCallRequested;
+    procedure BuildExtraUI;
+    procedure EdtSearchChange(Sender: TObject);
+    procedure DayTabClick(Sender: TObject);
+    procedure RebuildChatView(AScrollToBottom: Boolean);
     procedure AddChatEntry(const AEntry: TChatEntry);
     procedure AddSystemMessage(const AText: string);
     procedure ClearPendingAttachment;
@@ -109,6 +121,204 @@ begin
   PanelAttachments.Color := ICQ_SILVER_BG;
   PanelPendingAttach.Color := $00DDF0FF;
   PanelBottom.Color := ICQ_SILVER_BG;
+  BuildExtraUI;
+end;
+
+function FormatDayLong(const ADayKey: string): string;
+var
+  TodayStr, YestStr: string;
+begin
+  if Length(ADayKey) < 10 then
+    Exit('Sem data');
+  Result := Copy(ADayKey, 9, 2) + '/' + Copy(ADayKey, 6, 2) + '/' + Copy(ADayKey, 1, 4);
+  TodayStr := FormatDateTime('yyyy-mm-dd', Date);
+  YestStr := FormatDateTime('yyyy-mm-dd', Date - 1);
+  if ADayKey = TodayStr then
+    Result := Result + ' · Hoje'
+  else if ADayKey = YestStr then
+    Result := Result + ' · Ontem';
+end;
+
+function FormatDayShort(const ADayKey: string): string;
+begin
+  if Length(ADayKey) < 10 then
+    Exit('--/--');
+  Result := Copy(ADayKey, 9, 2) + '/' + Copy(ADayKey, 6, 2);
+end;
+
+procedure TFormDirectChat.BuildExtraUI;
+begin
+  FSearchQuery := '';
+  SetLength(FAllMessages, 0);
+
+  FPanelSearch := TPanel.Create(Self);
+  FPanelSearch.Parent := Self;
+  FPanelSearch.Align := alTop;
+  FPanelSearch.Top := PanelHeader.Height + 1;
+  FPanelSearch.Height := 34;
+  FPanelSearch.BevelOuter := bvNone;
+  FPanelSearch.Color := ICQ_SILVER_BG;
+
+  FEdtSearch := TEdit.Create(Self);
+  FEdtSearch.Parent := FPanelSearch;
+  FEdtSearch.Left := 8;
+  FEdtSearch.Top := 5;
+  FEdtSearch.Width := 490;
+  FEdtSearch.Anchors := [akTop, akLeft, akRight];
+  FEdtSearch.TextHint := 'Buscar palavra-chave na conversa...';
+  FEdtSearch.OnChange := @EdtSearchChange;
+
+  FLblSearchCount := TLabel.Create(Self);
+  FLblSearchCount.Parent := FPanelSearch;
+  FLblSearchCount.Left := 506;
+  FLblSearchCount.Top := 9;
+  FLblSearchCount.Width := 160;
+  FLblSearchCount.Anchors := [akTop, akRight];
+  FLblSearchCount.Alignment := taRightJustify;
+  FLblSearchCount.AutoSize := False;
+  FLblSearchCount.Caption := '';
+  FLblSearchCount.Font.Color := ICQ_TEXT_MUTED;
+
+  FDayTabsPanel := TPanel.Create(Self);
+  FDayTabsPanel.Parent := Self;
+  FDayTabsPanel.Align := alRight;
+  FDayTabsPanel.Width := 56;
+  FDayTabsPanel.BevelOuter := bvNone;
+  FDayTabsPanel.Color := ICQ_SILVER_BG;
+  FDayTabsPanel.BorderSpacing.Top := 8;
+  FDayTabsPanel.BorderSpacing.Right := 6;
+  FDayTabsPanel.BorderSpacing.Bottom := 8;
+  FDayTabsPanel.Visible := False;
+end;
+
+procedure TFormDirectChat.EdtSearchChange(Sender: TObject);
+begin
+  FSearchQuery := Trim(FEdtSearch.Text);
+  RebuildChatView(FSearchQuery = '');
+end;
+
+procedure TFormDirectChat.DayTabClick(Sender: TObject);
+var
+  TargetIdx: Integer;
+begin
+  if not (Sender is TButton) then
+    Exit;
+  TargetIdx := TButton(Sender).Tag;
+  if (TargetIdx >= 0) and (TargetIdx < LstChat.Items.Count) then
+  begin
+    LstChat.TopIndex := TargetIdx;
+    LstChat.ItemIndex := TargetIdx;
+  end;
+end;
+
+procedure TFormDirectChat.RebuildChatView(AScrollToBottom: Boolean);
+var
+  I, N, MatchCount, DivIdx, BtnY, SavedTop, SavedSel: Integer;
+  Q, LastDay, DKey: string;
+  Match, WasAtBottom: Boolean;
+  DivEntry: TChatEntry;
+  DayKeys: array of string;
+  DayIndices: array of Integer;
+  Btn: TButton;
+begin
+  SavedTop := LstChat.TopIndex;
+  SavedSel := LstChat.ItemIndex;
+  WasAtBottom := (LstChat.Items.Count = 0) or (SavedTop >= LstChat.Items.Count - 8);
+  Q := LowerCase(FSearchQuery);
+  SetLength(FChatItems, 0);
+  SetLength(DayKeys, 0);
+  SetLength(DayIndices, 0);
+  LastDay := '';
+  MatchCount := 0;
+
+  LstChat.Items.BeginUpdate;
+  try
+    LstChat.Items.Clear;
+    for I := 0 to High(FAllMessages) do
+    begin
+      if Q <> '' then
+      begin
+        Match := (Pos(Q, LowerCase(FAllMessages[I].BodyText)) > 0) or
+                 (Pos(Q, LowerCase(FAllMessages[I].FileName)) > 0) or
+                 (Pos(Q, LowerCase(FAllMessages[I].HeaderText)) > 0);
+        if not Match then
+          Continue;
+      end;
+
+      Inc(MatchCount);
+      DKey := FAllMessages[I].DayKey;
+      if (DKey <> '') and (DKey <> LastDay) then
+      begin
+        LastDay := DKey;
+        FillChar(DivEntry, SizeOf(DivEntry), 0);
+        DivEntry.IsDayDivider := True;
+        DivEntry.DayKey := DKey;
+        DivEntry.HeaderText := FormatDayLong(DKey);
+
+        DivIdx := Length(FChatItems);
+        SetLength(FChatItems, DivIdx + 1);
+        FChatItems[DivIdx] := DivEntry;
+        LstChat.Items.Add(DivEntry.HeaderText);
+
+        N := Length(DayKeys);
+        SetLength(DayKeys, N + 1);
+        SetLength(DayIndices, N + 1);
+        DayKeys[N] := DKey;
+        DayIndices[N] := DivIdx;
+      end;
+
+      N := Length(FChatItems);
+      SetLength(FChatItems, N + 1);
+      FChatItems[N] := FAllMessages[I];
+      LstChat.Items.Add(FAllMessages[I].HeaderText);
+    end;
+  finally
+    LstChat.Items.EndUpdate;
+  end;
+
+  if Q <> '' then
+    FLblSearchCount.Caption := Format('%d resultado(s)', [MatchCount])
+  else
+    FLblSearchCount.Caption := '';
+
+  while FDayTabsPanel.ControlCount > 0 do
+    FDayTabsPanel.Controls[0].Free;
+
+  if Length(DayKeys) > 0 then
+  begin
+    FDayTabsPanel.Visible := True;
+    BtnY := FDayTabsPanel.Height - 4 - (Length(DayKeys) * 26);
+    if BtnY < 4 then
+      BtnY := 4;
+    for I := 0 to High(DayKeys) do
+    begin
+      Btn := TButton.Create(FDayTabsPanel);
+      Btn.Parent := FDayTabsPanel;
+      Btn.Left := 2;
+      Btn.Top := BtnY + (I * 26);
+      Btn.Width := 52;
+      Btn.Height := 23;
+      Btn.Anchors := [akLeft, akRight, akBottom];
+      Btn.Caption := FormatDayShort(DayKeys[I]);
+      Btn.Hint := FormatDayLong(DayKeys[I]);
+      Btn.ShowHint := True;
+      Btn.Tag := DayIndices[I];
+      Btn.OnClick := @DayTabClick;
+    end;
+  end
+  else
+    FDayTabsPanel.Visible := False;
+
+  if AScrollToBottom and WasAtBottom and (LstChat.Items.Count > 0) then
+    LstChat.TopIndex := LstChat.Items.Count - 1
+  else if LstChat.Items.Count > 0 then
+  begin
+    if (SavedSel >= 0) and (SavedSel < LstChat.Items.Count) then
+      LstChat.ItemIndex := SavedSel;
+    if SavedTop < 0 then SavedTop := 0;
+    if SavedTop >= LstChat.Items.Count then SavedTop := LstChat.Items.Count - 1;
+    LstChat.TopIndex := SavedTop;
+  end;
 end;
 
 procedure TFormDirectChat.SetPeer(const APeer: TUserContact);
@@ -136,7 +346,13 @@ end;
 procedure TFormDirectChat.FormShow(Sender: TObject);
 begin
   LstChat.Items.Clear;
+  SetLength(FAllMessages, 0);
   SetLength(FChatItems, 0);
+  FSearchQuery := '';
+  if FEdtSearch <> nil then
+    FEdtSearch.Text := '';
+  FLblSearchCount.Caption := '';
+  FDayTabsPanel.Visible := False;
   LstAttachments.Items.Clear;
   SetLength(FAttachments, 0);
   PanelAttachments.Visible := False;
@@ -152,11 +368,10 @@ procedure TFormDirectChat.AddChatEntry(const AEntry: TChatEntry);
 var
   N: Integer;
 begin
-  N := Length(FChatItems);
-  SetLength(FChatItems, N + 1);
-  FChatItems[N] := AEntry;
-  LstChat.Items.Add(AEntry.HeaderText);
-  LstChat.TopIndex := LstChat.Items.Count - 1;
+  N := Length(FAllMessages);
+  SetLength(FAllMessages, N + 1);
+  FAllMessages[N] := AEntry;
+  RebuildChatView(True);
 end;
 
 procedure TFormDirectChat.AddSystemMessage(const AText: string);
@@ -211,30 +426,23 @@ begin
 
         FillChar(Entry, SizeOf(Entry), 0);
         Entry.MsgId := Msgs[I].Id;
+        Entry.DayKey := Copy(Msgs[I].CreatedAt, 1, 10);
         Entry.HeaderText := Format('[%s] %s:', [DatePart, Msgs[I].SenderName]);
         Entry.BodyText := FormattedMsg;
         Entry.IsIncoming := IsFromPeer;
-        Entry.IsReceivedFile := IsFromPeer and (Msgs[I].AttachmentName <> '');
+        Entry.IsReceivedFile := (Msgs[I].AttachmentName <> '');
         Entry.FileName := Msgs[I].AttachmentName;
         Entry.FileSize := Msgs[I].AttachmentSize;
-        AddChatEntry(Entry);
+        N := Length(FAllMessages);
+        SetLength(FAllMessages, N + 1);
+        FAllMessages[N] := Entry;
 
         if (not InitialLoad) and IsFromPeer then
           GotIncoming := True;
-
-        // Documentos enviados pelo usuário atual continuam fixados no painel inferior
-        if (Msgs[I].AttachmentName <> '') and (not IsFromPeer) then
-        begin
-          N := Length(FAttachments);
-          SetLength(FAttachments, N + 1);
-          FAttachments[N].MsgId := Msgs[I].Id;
-          FAttachments[N].FileName := Msgs[I].AttachmentName;
-          LstAttachments.Items.Add(Format('%s · %s (%d KB)',
-            [Msgs[I].SenderName, Msgs[I].AttachmentName, (Msgs[I].AttachmentSize + 1023) div 1024]));
-          PanelAttachments.Visible := True;
-        end;
       end;
     end;
+    if Length(Msgs) > 0 then
+      RebuildChatView(FSearchQuery = '');
     if GotIncoming then
     begin
       if not Active then
@@ -302,7 +510,7 @@ begin
   if OpenDialog1.Execute then
   begin
     FPendingAttachmentPath := OpenDialog1.FileName;
-    LblPendingAttach.Caption := 'Anexo pronto para envio: ' + ExtractFileName(FPendingAttachmentPath);
+    LblPendingAttach.Caption := 'Documento a enviar: ' + ExtractFileName(FPendingAttachmentPath);
     PanelPendingAttach.Visible := True;
     if EdtMessage.CanFocus then
       EdtMessage.SetFocus;
@@ -328,8 +536,10 @@ begin
 
   if ApiClient.ClearDirectHistory(FPeer.Id, ErrMsg) then
   begin
-    LstChat.Items.Clear;
+    SetLength(FAllMessages, 0);
     SetLength(FChatItems, 0);
+    LstChat.Items.Clear;
+    FDayTabsPanel.Visible := False;
     LstAttachments.Items.Clear;
     SetLength(FAttachments, 0);
     PanelAttachments.Visible := False;
@@ -375,30 +585,49 @@ end;
 
 procedure TFormDirectChat.DownloadReceivedFile(const AEntry: TChatEntry);
 var
-  DestDir, DestPath, ErrMsg: string;
+  DestDir, DestPath, SafeName, ErrMsg: string;
+  I: Integer;
+  Choice: TFileChoiceAction;
 begin
   if not AEntry.IsReceivedFile then
     Exit;
 
-  SelectDirectoryDialog1.Title := 'Escolha a pasta para salvar "' + AEntry.FileName + '"';
-  if not SelectDirectoryDialog1.Execute then
+  Choice := AskFileDownloadAction(Self, AEntry.FileName, AEntry.FileSize);
+  if Choice = fcaCancel then
     Exit;
 
-  DestDir := IncludeTrailingPathDelimiter(SelectDirectoryDialog1.FileName);
-  DestPath := DestDir + AEntry.FileName;
+  SafeName := Trim(AEntry.FileName);
+  for I := 1 to Length(SafeName) do
+    if SafeName[I] in ['\', '/', ':', '*', '?', '"', '<', '>', '|'] then
+      SafeName[I] := '_';
+  if SafeName = '' then
+    SafeName := 'arquivo.bin';
 
-  if FileExists(DestPath) then
+  if Choice = fcaSaveOnly then
   begin
-    if MessageDlg('Arquivo existente',
-      'O arquivo "' + AEntry.FileName + '" já existe nessa pasta. Deseja substituir?',
-      mtConfirmation, [mbYes, mbNo], 0) <> mrYes then
+    SaveDialog1.FileName := SafeName;
+    if not SaveDialog1.Execute then
       Exit;
+    DestPath := SaveDialog1.FileName;
+  end
+  else
+  begin
+    DestDir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'SalaReuniaoDocs';
+    if not DirectoryExists(DestDir) then
+      ForceDirectories(DestDir);
+    DestPath := IncludeTrailingPathDelimiter(DestDir) + IntToStr(AEntry.MsgId) + '_' + SafeName;
   end;
 
   Screen.Cursor := crHourGlass;
   try
     if ApiClient.DownloadDirectFile(AEntry.MsgId, DestPath, ErrMsg) then
-      ShowMessage('Arquivo transferido para: ' + DestPath)
+    begin
+      if Choice = fcaSaveOnly then
+        ShowMessage('Arquivo salvo em:' + LineEnding + DestPath)
+      else if not OpenLocalFileWithOS(DestPath) then
+        ShowMessage('Arquivo salvo em:' + LineEnding + DestPath + LineEnding +
+          'Mas não foi possível abrir o leitor padrão.');
+    end
     else
       ShowMessage(ErrMsg);
   finally
@@ -418,6 +647,11 @@ begin
     Exit;
 
   E := FChatItems[Index];
+  if E.IsDayDivider then
+  begin
+    AHeight := 34;
+    Exit;
+  end;
   if E.IsReceivedFile then
   begin
     AHeight := 68;
@@ -463,6 +697,31 @@ begin
   C.Brush.Color := clWhite;
   C.FillRect(ARect);
 
+  if E.IsDayDivider then
+  begin
+    C.Pen.Color := $00D5DEE8;
+    C.MoveTo(ARect.Left + 12, ARect.Top + 19);
+    C.LineTo(ARect.Right - 12, ARect.Top + 19);
+    C.Font.Size := 8;
+    C.Font.Style := [fsBold];
+    C.Font.Color := ICQ_TEXT_BLUE;
+    SizeKb := C.TextWidth(E.HeaderText) + 20;
+    CardRect := Rect(
+      (ARect.Left + ARect.Right - SizeKb) div 2,
+      ARect.Top + 8,
+      (ARect.Left + ARect.Right + SizeKb) div 2,
+      ARect.Top + 30
+    );
+    C.Brush.Color := $00EEF4FA;
+    C.Pen.Color := $00C5D5E8;
+    C.RoundRect(CardRect.Left, CardRect.Top, CardRect.Right, CardRect.Bottom, 10, 10);
+    C.Brush.Style := bsClear;
+    C.TextOut(CardRect.Left + 10, CardRect.Top + 3, E.HeaderText);
+    C.Font.Size := 9;
+    C.Brush.Style := bsSolid;
+    Exit;
+  end;
+
   if E.HeaderText <> '' then
   begin
     C.Font.Size := 9;
@@ -502,7 +761,7 @@ begin
     C.Font.Size := 8;
     C.Font.Style := [];
     C.Font.Color := ICQ_TEXT_BLUE;
-    C.TextOut(CardRect.Left + 44, CardRect.Top + 21, 'Clique para transferir para uma pasta...');
+    C.TextOut(CardRect.Left + 44, CardRect.Top + 21, 'Clique para abrir o arquivo...');
     C.Font.Size := 9;
     C.Brush.Style := bsSolid;
     Exit;
