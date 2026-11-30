@@ -6,9 +6,11 @@ unit uBroadcastRoom;
   A tela redesenha a partir do state.sync do servidor: a cada entrada, saída,
   mão levantada, troca de orador ou mudança da sala, pede um state.sync novo.
 
-  Vídeo: o componente entrega os pedaços WebM do orador; a exibição e a
-  transmissão de câmera no programa de mesa ainda não existem. Enquanto isso,
-  o botão "Ver vídeo no navegador" abre a mesma sala no navegador padrão. }
+  Vídeo e áudio (componentes aiwebm_media do CHATGPT, ffmpeg por trás):
+  TAIWebMPlayer mostra e toca o orador; quem recebe a palavra transmite pelo
+  TAIWebMCapture (câmera+microfone ou a tela); TAIWebMRecorder grava a reunião
+  em vídeo+áudio (.webm) ou só áudio (.ogg). Sem ffmpeg, o botão "Ver vídeo no
+  navegador" abre a mesma sala no navegador padrão. }
 
 {$mode objfpc}{$H+}
 
@@ -16,7 +18,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, Graphics, StdCtrls, ExtCtrls, ComCtrls, Dialogs,
-  LCLIntf, StrUtils, fpjson, jsonparser, aibroadcast_client;
+  LCLIntf, StrUtils, fpjson, jsonparser, aibroadcast_client, aiwebm_media;
 
 type
   { TFormBroadcastRoom }
@@ -54,6 +56,34 @@ type
     FTimerSync: TTimer;
     FLocked: Boolean;
     FMutedKeys: TStringList;
+    // mídia
+    FVideoBox: TPaintBox;
+    FPlayer: TAIWebMPlayer;
+    FCapture: TAIWebMCapture;
+    FRecorder: TAIWebMRecorder;
+    FRoomName: string;
+    FCamDevice, FMicDevice: string;
+    FSpeaking: Boolean;
+    FSendGen: Integer;
+    FLastSpeakerKey: string;
+    FLastGen: Integer;
+    FPanelSpeak: TPanel;
+    FBtnScreen, FBtnStopSpeak: TButton;
+    FBtnRecVideo, FBtnRecAudio, FBtnRecStop: TButton;
+    FLblRec: TLabel;
+    procedure VideoPaint(Sender: TObject);
+    procedure PlayerFrame(Sender: TObject);
+    procedure CaptureChunk(Sender: TObject; const AData: RawByteString; AFirst: Boolean);
+    procedure StartSending(AGen, AW, AH, AFps, AKbps: Integer);
+    procedure StopSending(ANotify: Boolean);
+    procedure NewIncomingStream;
+    procedure UpdateMediaControls;
+    procedure BtnScreenClick(Sender: TObject);
+    procedure BtnStopSpeakClick(Sender: TObject);
+    procedure BtnRecVideoClick(Sender: TObject);
+    procedure BtnRecAudioClick(Sender: TObject);
+    procedure BtnRecStopClick(Sender: TObject);
+    procedure StartRecording(AMode: TAIRecordMode);
 
     function AddButton(AParent: TWinControl; const ACaption: string; AAlign: TAlign; AClick: TNotifyEvent): TButton;
     function AddTab(const ACaption: string): TTabSheet;
@@ -93,7 +123,8 @@ type
     procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
   public
     constructor CreateRoom(AOwner: TComponent; const AUrl, AOrigin, ARoomToken, AInviteToken,
-      ADisplayName, ARoomName, ABrowserUrl: string);
+      ADisplayName, ARoomName, ABrowserUrl: string; const ACamDevice: string = '';
+      const AMicDevice: string = '');
     destructor Destroy; override;
     { Conecta ao servidor. False com a mensagem em AError. }
     function Start(out AError: string): Boolean;
@@ -108,6 +139,14 @@ type
     property LblStatus: TLabel read FLblStatus;
     property LblMedia: TLabel read FLblMedia;
     property MediaFrames: Integer read FMediaFrames;
+    property Player: TAIWebMPlayer read FPlayer;
+    property Capture: TAIWebMCapture read FCapture;
+    property Recorder: TAIWebMRecorder read FRecorder;
+    property Speaking: Boolean read FSpeaking;
+    { Pasta das gravações: Documentos/SalaReuniao/Gravacoes (ou a definida antes de gravar). }
+    var RecordDir: string;
+    procedure ClickRecord(AAudioOnly: Boolean);
+    procedure ClickRecordStop;
     procedure ClickAdmit;
     procedure ClickHandAccept;
     procedure ClickSend;
@@ -139,7 +178,8 @@ end;
 { TFormBroadcastRoom }
 
 constructor TFormBroadcastRoom.CreateRoom(AOwner: TComponent; const AUrl, AOrigin, ARoomToken,
-  AInviteToken, ADisplayName, ARoomName, ABrowserUrl: string);
+  AInviteToken, ADisplayName, ARoomName, ABrowserUrl: string; const ACamDevice: string;
+  const AMicDevice: string);
 var
   Tab: TTabSheet;
   P: TPanel;
@@ -151,6 +191,12 @@ begin
   Position := poScreenCenter;
   OnCloseQuery := @FormCloseQuery;
   FBrowserUrl := ABrowserUrl;
+  FRoomName := ARoomName;
+  FCamDevice := ACamDevice;
+  FMicDevice := AMicDevice;
+  FLastGen := -1;
+  RecordDir := IncludeTrailingPathDelimiter(GetUserDir) + 'Documents' + PathDelim + 'SalaReuniao' +
+    PathDelim + 'Gravacoes';
   FKeysPeople := TStringList.Create;
   FKeysWaiting := TStringList.Create;
   FKeysHands := TStringList.Create;
@@ -189,6 +235,29 @@ begin
   FBtnLeave := AddButton(FPanelBottom, 'Sair', alRight, @BtnLeaveClick);
   FBtnHand := AddButton(FPanelBottom, '✋ Pedir a palavra', alLeft, @BtnHandClick);
   FBtnHand.Width := 180;
+  FPanelSpeak := TPanel.Create(Self);
+  FPanelSpeak.Parent := FPanelBottom;
+  FPanelSpeak.Align := alLeft;
+  FPanelSpeak.Width := 330;
+  FPanelSpeak.BevelOuter := bvNone;
+  FBtnScreen := AddButton(FPanelSpeak, 'Mostrar a tela', alLeft, @BtnScreenClick);
+  FBtnScreen.Width := 150;
+  FBtnStopSpeak := AddButton(FPanelSpeak, 'Encerrar minha fala', alLeft, @BtnStopSpeakClick);
+  FBtnStopSpeak.Width := 165;
+  FPanelSpeak.Visible := False;
+  FBtnRecStop := AddButton(FPanelBottom, 'Parar gravação', alRight, @BtnRecStopClick);
+  FBtnRecStop.Width := 130;
+  FBtnRecAudio := AddButton(FPanelBottom, 'Gravar só áudio', alRight, @BtnRecAudioClick);
+  FBtnRecAudio.Width := 130;
+  FBtnRecVideo := AddButton(FPanelBottom, 'Gravar vídeo e áudio', alRight, @BtnRecVideoClick);
+  FBtnRecVideo.Width := 160;
+  FLblRec := TLabel.Create(Self);
+  FLblRec.Parent := FPanelBottom;
+  FLblRec.Align := alRight;
+  FLblRec.Layout := tlCenter;
+  FLblRec.BorderSpacing.Right := 8;
+  FLblRec.Font.Color := clRed;
+  FLblRec.Caption := '';
 
   // Painel lateral
   FPages := TPageControl.Create(Self);
@@ -261,7 +330,25 @@ begin
   FBtnBrowser.AnchorSideLeft.Side := asrCenter;
   FBtnBrowser.BorderSpacing.Top := 20;
   FBtnBrowser.OnClick := @BtnBrowserClick;
-  FBtnBrowser.Visible := FBrowserUrl <> '';
+  FBtnBrowser.Visible := False;
+  FVideoBox := TPaintBox.Create(Self);
+  FVideoBox.Parent := FPanelStage;
+  FVideoBox.Align := alClient;
+  FVideoBox.OnPaint := @VideoPaint;
+
+  FPlayer := TAIWebMPlayer.Create(Self);
+  FPlayer.Width := 960;
+  FPlayer.Height := 540;
+  FPlayer.OnFrame := @PlayerFrame;
+  FCapture := TAIWebMCapture.Create(Self);
+  FCapture.OnChunk := @CaptureChunk;
+  FRecorder := TAIWebMRecorder.Create(Self);
+  if AIFindFFmpeg = '' then
+  begin
+    FLblMedia.Caption := 'ffmpeg não encontrado: o vídeo não pode ser mostrado nem transmitido por ' +
+      'este programa (coloque o ffmpeg ao lado do executável). Use o navegador:';
+    FBtnBrowser.Visible := FBrowserUrl <> '';
+  end;
 
   FTimerSync := TTimer.Create(Self);
   FTimerSync.Interval := 150;
@@ -289,6 +376,9 @@ end;
 
 destructor TFormBroadcastRoom.Destroy;
 begin
+  if FRecorder <> nil then FRecorder.Stop;
+  if FCapture <> nil then FCapture.Stop;
+  if FPlayer <> nil then FPlayer.Stop;
   if FClient <> nil then
   begin
     FClient.Disconnect;
@@ -352,6 +442,28 @@ begin
   FBtnHand.Enabled := (FClient.Status = absInRoom) and not FEnded;
   FBtnSend.Enabled := (FClient.Status = absInRoom) and not FEnded;
   if FLocked then FBtnLock.Caption := 'Destrancar sala' else FBtnLock.Caption := 'Trancar sala';
+  UpdateMediaControls;
+end;
+
+procedure TFormBroadcastRoom.UpdateMediaControls;
+var
+  Rec: Boolean;
+begin
+  Rec := (FRecorder <> nil) and FRecorder.Recording;
+  FPanelSpeak.Visible := FSpeaking and not FEnded;
+  FBtnHand.Visible := not FSpeaking;
+  if (FCapture <> nil) and FCapture.Screen then FBtnScreen.Caption := 'Mostrar a câmera'
+  else FBtnScreen.Caption := 'Mostrar a tela';
+  FBtnRecVideo.Enabled := not Rec and not FEnded and (AIFindFFmpeg <> '');
+  FBtnRecAudio.Enabled := FBtnRecVideo.Enabled;
+  FBtnRecStop.Enabled := Rec;
+  if Rec then
+  begin
+    if FRecorder.Mode = armAudioOnly then FLblRec.Caption := '● Gravando só áudio'
+    else FLblRec.Caption := '● Gravando vídeo e áudio';
+  end
+  else
+    FLblRec.Caption := '';
 end;
 
 procedure TFormBroadcastRoom.ScheduleSync;
@@ -433,8 +545,25 @@ begin
     FLocked := JB(Room, 'locked');
     Sp := nil;
     if (Room <> nil) and (Room.Find('speaker') is TJSONObject) then Sp := TJSONObject(Room.Find('speaker'));
+    if (Sp = nil) or (JS(Sp, 'pkey') <> FLastSpeakerKey) then
+    begin
+      // orador mudou. Sem orador, limpa o palco; com orador novo, o recomeço vem
+      // pela geração nova (stream.reset / ClientFrame) ou por StartSending.
+      if Sp = nil then FLastSpeakerKey := '' else FLastSpeakerKey := JS(Sp, 'pkey');
+      if Sp = nil then
+      begin
+        NewIncomingStream;
+        FLastGen := -1;
+        FVideoBox.Invalidate;
+      end;
+    end;
+    if (Sp <> nil) and (JS(Sp, 'pkey') <> FClient.ParticipantKey) and FSpeaking then
+      StopSending(False);                     // a palavra foi para outra pessoa
     if Sp = nil then
-      FLblSpeaker.Caption := 'Aguardando o organizador escolher quem vai falar.'
+    begin
+      FLblSpeaker.Caption := 'Aguardando o organizador escolher quem vai falar.';
+      if FSpeaking then StopSending(False);
+    end
     else if JS(Sp, 'pkey') = FClient.ParticipantKey then
       FLblSpeaker.Caption := 'Você está com a palavra'
     else if JB(Sp, 'live') then
@@ -489,7 +618,39 @@ begin
 end;
 
 procedure TFormBroadcastRoom.ClientMessage(Sender: TObject; const AType, AJSON: string);
+var
+  D: TJSONData;
+  O: TJSONObject;
 begin
+  if (AType = 'stream.reset') or (AType = 'media.restart') or (AType = 'media.stop.request') or
+     (AType = 'media.mute') then
+  begin
+    D := nil;
+    try D := GetJSON(AJSON); except D := nil; end;
+    try
+      if D is TJSONObject then
+      begin
+        O := TJSONObject(D);
+        if AType = 'stream.reset' then
+        begin
+          // entrada no meio da fala: seguem o cabeçalho e os dados desde o último keyframe
+          if not FSpeaking then NewIncomingStream;
+          FLastGen := O.Get('gen', FLastGen);
+        end
+        else if (AType = 'media.restart') and FSpeaking then
+          StartSending((O.Get('gen', FSendGen) + 1) and $FF, FCapture.Width, FCapture.Height, FCapture.Fps, FCapture.VideoKbps)
+        else if AType = 'media.stop.request' then
+          StopSending(True)
+        else if (AType = 'media.mute') and FSpeaking then
+        begin
+          FCapture.Muted := O.Get('muted', False);
+          StartSending((FSendGen + 1) and $FF, FCapture.Width, FCapture.Height, FCapture.Fps, FCapture.VideoKbps);
+        end;
+      end;
+    finally
+      D.Free;
+    end;
+  end;
   if (AType = 'lobby.join') or (AType = 'lobby.leave') or (AType = 'participant.joined') or
      (AType = 'participant.left') or (AType = 'participant.state') or (AType = 'hand.queue') or
      (AType = 'speaker.changed') or (AType = 'room.state') or (AType = 'admitted') then
@@ -509,8 +670,67 @@ end;
 
 procedure TFormBroadcastRoom.ClientSpeakerYou(Sender: TObject; AGeneration, AWidth, AHeight, AFps, AKbps: Integer);
 begin
-  FLblMedia.Caption := 'Você recebeu a palavra. A transmissão de câmera e microfone pelo programa de mesa ' +
-    'ainda não está disponível: use "Ver vídeo no navegador" para transmitir.';
+  // speaker.you (recebeu a palavra) ou media.profile (nova resolução): (re)começa a transmitir
+  if AIFindFFmpeg = '' then
+  begin
+    FLblMedia.Caption := 'Você recebeu a palavra, mas sem o ffmpeg este programa não transmite. Use o navegador.';
+    Exit;
+  end;
+  if AWidth <= 0 then AWidth := 640;
+  if AHeight <= 0 then AHeight := 360;
+  if AFps <= 0 then AFps := 15;
+  if AKbps <= 0 then AKbps := 600;
+  StartSending(AGeneration, AWidth, AHeight, AFps, AKbps);
+end;
+
+procedure TFormBroadcastRoom.StartSending(AGen, AW, AH, AFps, AKbps: Integer);
+begin
+  FCapture.Stop;
+  FSendGen := AGen;
+  FCapture.Width := AW;
+  FCapture.Height := AH;
+  FCapture.Fps := AFps;
+  FCapture.VideoKbps := AKbps;
+  if not SameText(FCamDevice, 'Padrão do Sistema') then FCapture.VideoDevice := FCamDevice;
+  if not SameText(FMicDevice, 'Padrão do Sistema') then FCapture.AudioDevice := FMicDevice;
+  FClient.MediaInit('video/webm;codecs=vp8,opus', AGen, AW, AH);
+  FSpeaking := True;
+  NewIncomingStream;                      // a prévia local também recomeça
+  if FCapture.Start then
+    FLblMedia.Caption := ''
+  else
+    FLblMedia.Caption := 'Não foi possível abrir a câmera/microfone: ' + FCapture.LastError;
+  UpdateMediaControls;
+end;
+
+procedure TFormBroadcastRoom.StopSending(ANotify: Boolean);
+begin
+  if not FSpeaking then Exit;
+  FCapture.Stop;
+  FSpeaking := False;
+  if ANotify and (FClient.Status = absInRoom) then FClient.MediaStop;
+  NewIncomingStream;
+  FVideoBox.Invalidate;
+  UpdateMediaControls;
+end;
+
+procedure TFormBroadcastRoom.CaptureChunk(Sender: TObject; const AData: RawByteString; AFirst: Boolean);
+var
+  Ok: Boolean;
+begin
+  if not FSpeaking then Exit;
+  if AFirst then Ok := FClient.SendMediaFrame(BC_FRAME_INIT, FSendGen, AData)
+  else Ok := FClient.SendMediaFrame(BC_FRAME_DATA, FSendGen, AData);
+  // prévia local e gravação da própria fala (o servidor não devolve a mídia ao orador)
+  FPlayer.Feed(AData);
+  if FRecorder.Recording then FRecorder.Feed(AData);
+  if not Ok then FLblMedia.Caption := 'Falha ao enviar a transmissão: ' + FClient.LastError;
+end;
+
+procedure TFormBroadcastRoom.NewIncomingStream;
+begin
+  FPlayer.Reset;
+  if FRecorder.Recording then FRecorder.NewStream;
 end;
 
 procedure TFormBroadcastRoom.ClientFrame(Sender: TObject; const AHeader: TAIBroadcastFrameHeader;
@@ -518,8 +738,88 @@ procedure TFormBroadcastRoom.ClientFrame(Sender: TObject; const AHeader: TAIBroa
 begin
   Inc(FMediaFrames);
   Inc(FMediaBytes, Length(AData));
-  FLblMedia.Caption := Format('Recebendo a transmissão: %d pedaços, %.1f MB. A exibição do vídeo no ' +
-    'programa de mesa ainda não está disponível.', [FMediaFrames, FMediaBytes / 1048576]);
+  if AHeader.Generation <> FLastGen then
+  begin
+    if FLastGen >= 0 then NewIncomingStream;
+    FLastGen := AHeader.Generation;
+  end;
+  FPlayer.Feed(AData);
+  if FRecorder.Recording then FRecorder.Feed(AData);
+  if (FPlayer.LastError <> '') and (FPlayer.FramesShown = 0) then
+    FLblMedia.Caption := FPlayer.LastError;
+end;
+
+procedure TFormBroadcastRoom.VideoPaint(Sender: TObject);
+begin
+  FPlayer.Draw(FVideoBox.Canvas, Rect(0, 0, FVideoBox.Width, FVideoBox.Height));
+end;
+
+procedure TFormBroadcastRoom.PlayerFrame(Sender: TObject);
+begin
+  FVideoBox.Invalidate;
+end;
+
+procedure TFormBroadcastRoom.BtnScreenClick(Sender: TObject);
+begin
+  FCapture.Screen := not FCapture.Screen;
+  if FSpeaking then
+    StartSending((FSendGen + 1) and $FF, FCapture.Width, FCapture.Height, FCapture.Fps, FCapture.VideoKbps);
+end;
+
+procedure TFormBroadcastRoom.BtnStopSpeakClick(Sender: TObject);
+begin
+  StopSending(True);
+end;
+
+procedure TFormBroadcastRoom.StartRecording(AMode: TAIRecordMode);
+var
+  Base, Safe: string;
+  I: Integer;
+begin
+  Safe := FRoomName;
+  for I := 1 to Length(Safe) do
+    if Safe[I] in ['\', '/', ':', '*', '?', '"', '<', '>', '|'] then Safe[I] := '_';
+  Base := IncludeTrailingPathDelimiter(RecordDir) + Safe + '_' + FormatDateTime('yyyy-mm-dd_hh-nn-ss', Now);
+  if not FRecorder.Start(Base, AMode) then
+    MessageDlg('Não foi possível gravar: ' + FRecorder.LastError, mtError, [mbOK], 0)
+  else
+    NewIncomingStream;                      // começa limpo: decodificador e gravação alinhados
+  UpdateMediaControls;
+end;
+
+procedure TFormBroadcastRoom.ClickRecord(AAudioOnly: Boolean);
+begin
+  if AAudioOnly then StartRecording(armAudioOnly) else StartRecording(armVideoAudio);
+end;
+
+procedure TFormBroadcastRoom.ClickRecordStop;
+var
+  Msg: string;
+begin
+  FRecorder.Stop;
+  UpdateMediaControls;
+  if FRecorder.Files.Count = 0 then
+    Msg := 'Nada foi gravado (ninguém transmitiu durante a gravação).'
+  else
+    Msg := 'Gravação salva em:' + LineEnding + Trim(FRecorder.Files.Text);
+  FLblStatus.Caption := StringReplace(Msg, LineEnding, ' ', [rfReplaceAll]);
+end;
+
+procedure TFormBroadcastRoom.BtnRecVideoClick(Sender: TObject);
+begin
+  ClickRecord(False);
+end;
+
+procedure TFormBroadcastRoom.BtnRecAudioClick(Sender: TObject);
+begin
+  ClickRecord(True);
+end;
+
+procedure TFormBroadcastRoom.BtnRecStopClick(Sender: TObject);
+begin
+  ClickRecordStop;
+  if FRecorder.Files.Count > 0 then
+    MessageDlg(FLblStatus.Caption, mtInformation, [mbOK], 0);
 end;
 
 procedure TFormBroadcastRoom.ClientAck(Sender: TObject; const ARef, ACommand, AStatus, AError: string);
@@ -688,6 +988,9 @@ procedure TFormBroadcastRoom.FormCloseQuery(Sender: TObject; var CanClose: Boole
 begin
   CanClose := True;
   FTimerSync.Enabled := False;
+  if FRecorder.Recording then ClickRecordStop;
+  StopSending(True);
+  FPlayer.Stop;
   FClient.Disconnect;
 end;
 

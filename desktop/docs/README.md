@@ -11,7 +11,7 @@ O aplicativo oferece uma experiência completa no padrão corporativo (estilo **
 - Barra superior de controles rápidos (Timer, Câmera, Microfone, Tela, Levantar a Mão, Chat e Sair).
 - Painel lateral retrátil com Sala de Espera (Lobby), Fila de Fala (FIFO), Chat e Envio de Convites por e-mail.
 - Comunicação WebSocket com o servidor **`bcastd`** (`linuxsrv/broadcast`).
-- Videoconferência pelo navegador padrão; a tela nativa sobre o `TAIBroadcastClient` do CHATGPT está em construção.
+- Videoconferência nativa (`uBroadcastRoom`): protocolo pelo `TAIBroadcastClient` e vídeo/áudio pelo `aiwebm_media` do CHATGPT (ffmpeg); gravação em vídeo+áudio (`.webm`) ou só áudio (`.ogg`). Sem o broadcast no servidor, abre a sala no navegador padrão.
 
 ---
 
@@ -76,7 +76,7 @@ desktop/
    - Acompanhamento das próximas reuniões agendadas com alertas nativos do Windows.
 
 10. **Videoconferência Integrada:**
-   - Suporte a Chromium Embedded Framework (**CEF4Delphi**) e fallback para navegador padrão.
+   - Reunião nativa com vídeo, áudio, transmissão de câmera/tela e gravação (ffmpeg ao lado do executável); navegador padrão quando o servidor não usa o broadcast.
 
 ---
 

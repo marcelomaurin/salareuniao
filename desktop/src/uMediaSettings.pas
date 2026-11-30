@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
-  MMSystem, uIcqTheme, setmain;
+  MMSystem, uIcqTheme, setmain, aiwebm_media;
 
 type
   { TFormMediaSettings }
@@ -147,9 +147,24 @@ var
   I, NumMics, Idx: Integer;
   Caps: TWaveInCapsA;
   CamName, CamVer: array[0..255] of AnsiChar;
+  FFVideo, FFAudio: TStringList;
 begin
   CboMic.Items.Clear;
   CboMic.Items.Add('Padrão do Sistema');
+  CboCam.Items.Clear;
+  CboCam.Items.Add('Padrão do Sistema');
+  // Nomes que o ffmpeg reconhece (DirectShow): são os usados na reunião.
+  FFVideo := TStringList.Create;
+  FFAudio := TStringList.Create;
+  try
+    TAIWebMCapture.ListDevices('', FFVideo, FFAudio);
+    CboCam.Items.AddStrings(FFVideo);
+    CboMic.Items.AddStrings(FFAudio);
+  finally
+    FFVideo.Free;
+    FFAudio.Free;
+  end;
+  if CboMic.Items.Count > 1 then NumMics := 0 else
   NumMics := waveInGetNumDevs;
   for I := 0 to NumMics - 1 do
   begin
@@ -158,8 +173,7 @@ begin
       CboMic.Items.Add(Trim(string(Caps.szPname)));
   end;
 
-  CboCam.Items.Clear;
-  CboCam.Items.Add('Padrão do Sistema');
+  if CboCam.Items.Count = 1 then
   for I := 0 to 9 do
   begin
     FillChar(CamName, SizeOf(CamName), 0);

@@ -2,10 +2,10 @@
 
 Este documento detalha o **protocolo de videoconferência de alta eficiência do `bcastd`** (`linuxsrv/broadcast`).
 
-> **Situação no programa de mesa:** o cliente nativo está sendo construído sobre o componente
-> `TAIBroadcastClient` do CHATGPT (`pacote/AI Communication/AIBroadcast`). Enquanto a tela nativa não
-> fica pronta, o programa de mesa abre a sala no navegador padrão. A unidade `uBcastProtocol.pas` da
-> seção 3 é só especificação; o código real fica no componente do CHATGPT.
+> **Situação no programa de mesa:** a reunião é nativa (`uBroadcastRoom.pas`), sobre os componentes
+> do CHATGPT em `pacote/AI Communication/AIBroadcast`: `TAIBroadcastClient` (protocolo) e
+> `aiwebm_media` (vídeo e áudio pelo ffmpeg). Ver seção 5. A unidade `uBcastProtocol.pas` da
+> seção 3 é só especificação; o código real fica nos componentes do CHATGPT.
 
 ---
 
@@ -127,6 +127,12 @@ end;
 
 Para consumir e reproduzir o fluxo WebM de forma fluida, o cliente desktop oferece:
 1. **Cliente nativo `TAIBroadcastClient` (CHATGPT):**
-   - Fala o protocolo direto (WebSocket `ws://`/`wss://`), entrega os pedaços WebM recebidos e envia os do orador; a decodificação e a codificação de vídeo ficam a cargo da aplicação.
-2. **Integração Bidirecional LCL:**
+   - Fala o protocolo direto (WebSocket `ws://`/`wss://`), entrega os pedaços WebM recebidos e envia os do orador.
+2. **Vídeo e áudio (`aiwebm_media`, CHATGPT), com o `ffmpeg` como processo separado:**
+   - `TAIWebMPlayer`: decodifica o WebM do orador e desenha na tela; o som sai pelo waveOut (Windows) ou aplay/paplay (Linux).
+   - `TAIWebMCapture`: ao receber a palavra (`speaker.you`), captura câmera+microfone (DirectShow no Windows; v4l2 e pulse/alsa no Linux; avfoundation no macOS) ou a tela (gdigrab/x11grab), codifica VP8+Opus em tempo real e entrega os pedaços que vão como `INIT`/`DATA` na geração recebida. Trata `media.profile` (nova resolução), `media.restart` (geração + 1), `media.mute` e `media.stop.request`.
+   - `TAIWebMRecorder`: grava a reunião sem recodificar — **vídeo e áudio** (`.webm`) ou **só áudio** (`.ogg`). Cada troca de orador ou de geração abre um arquivo `_parteN`. Os arquivos ficam em `Documentos/SalaReuniao/Gravacoes/<sala>_<data>`.
+   - Sem o `ffmpeg`, a sala nativa continua funcionando (pessoas, chat, mãos, moderação) e o botão "Ver vídeo no navegador" abre a mesma sala no navegador.
+   - Distribuição no Windows: `ffmpeg.exe` (com libvpx e libopus) e, para `wss://`, `libssl-1_1-x64.dll` e `libcrypto-1_1-x64.dll` ao lado do executável.
+3. **Integração Bidirecional LCL:**
    - O aplicativo nativo Lazarus intercepta todas as mensagens de controle, mantendo a grade visual, botões de ação e moderação perfeitamente sincronizados com o servidor `bcastd`.

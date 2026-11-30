@@ -3,3 +3,5 @@ config.local.php
 web/config.php
 web/config.local.php
 desktop/src/lib/
+desktop/tests/broadcast_room/lib/
+desktop/tests/broadcast_room/teste_tela

@@ -2,12 +2,13 @@ program teste_tela;
 {$mode objfpc}{$H+}
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Interfaces, Forms, Classes, SysUtils, LazUTF8, aibroadcast_client, uBroadcastRoom;
+  Interfaces, Forms, Classes, SysUtils, LazUTF8, aibroadcast_client, aiwebm_media, uBroadcastRoom;
 
 type
   TGuest = class
-    Chats: TStringList; You: Boolean; Bye: string; Gen: Integer;
+    Chats: TStringList; You: Boolean; Bye: string; Gen: Integer; Frames: Integer;
     constructor Create;
+    procedure OnFrame(Sender: TObject; const AHeader: TAIBroadcastFrameHeader; const AData: RawByteString);
     procedure OnChat(Sender: TObject; const AFromKey, AFromName, AText: string; APrivate: Boolean);
     procedure OnYou(Sender: TObject; AGeneration, AWidth, AHeight, AFps, AKbps: Integer);
     procedure OnBye(Sender: TObject; const AState, AReason: string);
@@ -16,12 +17,14 @@ constructor TGuest.Create; begin Chats := TStringList.Create; end;
 procedure TGuest.OnChat(Sender: TObject; const AFromKey, AFromName, AText: string; APrivate: Boolean);
 begin Chats.Add(AFromName + ': ' + AText); end;
 procedure TGuest.OnYou(Sender: TObject; AGeneration, AWidth, AHeight, AFps, AKbps: Integer); begin You := True; Gen := AGeneration; end;
+procedure TGuest.OnFrame(Sender: TObject; const AHeader: TAIBroadcastFrameHeader; const AData: RawByteString);
+begin Inc(Frames); end;
 procedure TGuest.OnBye(Sender: TObject; const AState, AReason: string); begin Bye := AReason; end;
 
 var
   Falhas: Integer = 0; Oks: Integer = 0;
-  F: TFormBroadcastRoom; G: TAIBroadcastClient; GL: TGuest;
-  Url, Shot: string; Web: RawByteString; FS: TFileStream; Off, N: Integer;
+  F: TFormBroadcastRoom; G, G2: TAIBroadcastClient; GL, GL2: TGuest;
+  Url, Shot, Dir: string; Web: RawByteString; FS: TFileStream; Off, N, Frames0: Integer;
 
 procedure Check(C: Boolean; const M: string);
 begin
@@ -44,6 +47,12 @@ begin
     10: Result := Pos('AO VIVO', F.LblSpeaker.Caption) > 0;
     11: Result := GL.Bye = 'kicked';
     12: Result := F.LstPeople.Count = 1;
+    13: Result := F.Player.FramesShown > 0;
+    14: Result := F.MediaFrames > Frames0;
+    15: Result := F.Speaking and (F.Capture.Chunks > 2);
+    16: Result := GL2.Frames > 3;
+    17: Result := F.Player.FramesShown > Frames0;
+    18: Result := (F.LstPeople.Count = 2) and (F.LstWaiting.Count = 0);
   else Result := False;
   end;
 end;
@@ -64,6 +73,25 @@ var T0: QWord;
 begin
   T0 := GetTickCount64;
   repeat Application.ProcessMessages; CheckSynchronize(10); Sleep(10); until GetTickCount64 - T0 > QWord(Ms);
+end;
+
+function TamArq(const AName: string): Int64;
+var R: TSearchRec;
+begin
+  Result := -1;
+  if FindFirst(AName, faAnyFile, R) = 0 then Result := R.Size;
+  FindClose(R);
+end;
+
+procedure Transmitir(AGen: Integer);
+begin
+  G.MediaInit('video/webm;codecs=vp8,opus', AGen, 320, 240); Pump(300);
+  Off := 1; N := 0;
+  while Off <= Length(Web) do
+  begin
+    if N = 0 then G.SendMediaFrame(BC_FRAME_INIT, AGen, Copy(Web, Off, 8192)) else G.SendMediaFrame(BC_FRAME_DATA, AGen, Copy(Web, Off, 8192));
+    Inc(Off, 8192); Inc(N); if N mod 4 = 0 then Pump(20);
+  end;
 end;
 
 procedure Snap(const AName: string);
@@ -115,18 +143,33 @@ begin
     F.ClickHandAccept;
     Check(Wait(7), 'botão Dar a palavra: visitante recebe a vez');
     Check(Wait(8), 'palco mostra o orador: ' + F.LblSpeaker.Caption);
-    G.MediaInit('video/webm;codecs=vp8,opus', GL.Gen, 320, 240); Pump(300);
     FS := TFileStream.Create(ParamStr(2), fmOpenRead);
     try SetLength(Web, FS.Size); FS.ReadBuffer(Web[1], FS.Size); finally FS.Free; end;
-    Off := 1; N := 0;
-    while Off <= Length(Web) do
-    begin
-      if N = 0 then G.SendMediaFrame(BC_FRAME_INIT, GL.Gen, Copy(Web, Off, 8192)) else G.SendMediaFrame(BC_FRAME_DATA, GL.Gen, Copy(Web, Off, 8192));
-      Inc(Off, 8192); Inc(N); if N mod 4 = 0 then Pump(20);
-    end;
+    Dir := IncludeTrailingPathDelimiter(GetTempDir) + 'teste_gravacoes_' + IntToStr(GetProcessID);
+    F.RecordDir := Dir;
+    F.ClickRecord(False);
+    Check(F.Recorder.Recording, 'botão Gravar vídeo e áudio inicia a gravação');
+    Transmitir(GL.Gen);
     Check(Wait(9), Format('tela recebe a transmissão (%d pedaços)', [F.MediaFrames]));
     Check(Wait(10), 'palco mostra AO VIVO: ' + F.LblSpeaker.Caption);
+    Check(Wait(13, 15000), Format('vídeo decodificado na tela (%d quadros)', [F.Player.FramesShown]));
+    Pump(1500);
     Snap('2_ao_vivo');
+
+    WriteLn('[gravação]');
+    F.ClickRecordStop;
+    Check((F.Recorder.Files.Count = 1) and (ExtractFileExt(F.Recorder.Files[0]) = '.webm') and
+      (TamArq(F.Recorder.Files[0]) > 10000), 'gravação vídeo+áudio: ' + Trim(F.Recorder.Files.Text) +
+      ' (' + IntToStr(TamArq(Trim(F.Recorder.Files.Text))) + ' bytes)');
+    F.ClickRecord(True);
+    Frames0 := F.MediaFrames;
+    Transmitir((GL.Gen + 1) and $FF);       // nova geração (como troca de câmera)
+    Check(Wait(14), 'nova geração chega durante a gravação de áudio');
+    Pump(1500);
+    F.ClickRecordStop;
+    Check((F.Recorder.Files.Count = 1) and (ExtractFileExt(F.Recorder.Files[0]) = '.ogg') and
+      (TamArq(F.Recorder.Files[0]) > 1000), 'gravação só áudio: ' + Trim(F.Recorder.Files.Text) +
+      ' (' + IntToStr(TamArq(Trim(F.Recorder.Files.Text))) + ' bytes)');
 
     WriteLn('[retirar]');
     F.LstPeople.ItemIndex := 1;
@@ -134,6 +177,29 @@ begin
     F.ClickKick;
     Check(Wait(11), 'botão Retirar: visitante recebe goodbye kicked');
     Check(Wait(12), 'lista volta a ter só o organizador');
+
+    WriteLn('[organizador transmite pelo ffmpeg]');
+    GL2 := TGuest.Create;
+    G2 := TAIBroadcastClient.Create(nil);
+    G2.Url := Url; G2.Origin := 'https://maurinsoft.com.br'; G2.RoomToken := StringOfChar('a', 64);
+    G2.DisplayName := 'Ouvinte'; G2.OnMediaFrame := @GL2.OnFrame;
+    Check(G2.Connect, 'ouvinte conecta');
+    Check(Wait(2), 'ouvinte na espera');
+    F.ClickAdmit;
+    Check(Wait(18), 'ouvinte aceito');
+    // sem câmera no servidor de teste: imagem e som sintéticos do próprio ffmpeg
+    F.Capture.InputArgs := '-re -f lavfi -i testsrc=size=320x240:rate=15 -f lavfi -i sine=frequency=440';
+    Frames0 := F.Player.FramesShown;
+    F.Client.AdminSpeakerSet(F.Client.ParticipantKey);
+    Check(Wait(15, 10000), Format('organizador com a palavra captura e envia (%d pedaços) %s',
+      [F.Capture.Chunks, F.LblMedia.Caption]));
+    Check(Wait(16, 10000), Format('ouvinte recebe a transmissão do organizador (%d pedaços)', [GL2.Frames]));
+    Check(Wait(17, 10000), 'prévia local do organizador mostra a câmera');
+    Snap('3_organizador_fala');
+    F.Client.AdminSpeakerClear;
+    Pump(800);
+    Check(not F.Speaking and not F.Capture.Active, 'retirar a palavra para a captura');
+    G2.Disconnect; G2.Free; GL2.Free;
   finally
     G.Disconnect; G.Free;
     F.Close; Pump(200); F.Free; GL.Free;

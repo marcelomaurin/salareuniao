@@ -84,10 +84,14 @@ O sistema foi concebido seguindo o princípio de separação de responsabilidade
 
 ### 2.4. `uMeetingView.pas` (Janela de Videoconferência)
 - Exibe a sala de reunião no cliente desktop.
-- Hoje abre a sala no navegador padrão (`uConferenceBrowser.OpenConference`, com o convite do
-  próprio usuário) e mostra esta janela de controle.
-- A tela nativa vai usar o componente `TAIBroadcastClient` do CHATGPT, que fala o protocolo do
-  `bcastd` direto (sem Chromium).
+- Usada quando o servidor não tem o broadcast: abre a sala no navegador padrão
+  (`uConferenceBrowser.OpenConference`, com o convite do próprio usuário) e mostra esta janela de controle.
+
+### 2.4.1. `uBroadcastRoom.pas` (Reunião nativa)
+- Protocolo do `bcastd` pelo `TAIBroadcastClient` do CHATGPT; abas Pessoas/Espera/Mãos/Chat e moderação.
+- Palco com o vídeo do orador (`TAIWebMPlayer`); quem recebe a palavra transmite câmera+microfone ou a
+  tela (`TAIWebMCapture`, dispositivos de Configurações › Mídia); botões "Gravar vídeo e áudio",
+  "Gravar só áudio" e "Parar gravação" (`TAIWebMRecorder`).
 
 ### 2.5. `uInvites.pas` (Gestão de Convites)
 - Formulário modal aberto para uma sala específica.

@@ -125,6 +125,8 @@ var
 
 implementation
 
+uses setmain;
+
 {$R *.lfm}
 
 { Entra na videoconferência da sala. Se o servidor usa o broadcast, abre a
@@ -139,13 +141,22 @@ var
   MeetingForm: TFormMeetingView;
   BJoin: TBroadcastJoin;
   BForm: TFormBroadcastRoom;
+  Cam, Mic: string;
 begin
+  Cam := '';
+  Mic := '';
+  if FSetMain <> nil then
+  begin
+    Cam := FSetMain.CamDevice;
+    Mic := FSetMain.MicDevice;
+  end;
   if ApiClient.GetBroadcastJoin(ARoomId, BJoin, ErrMsg) and BJoin.Enabled then
   begin
     if not ApiClient.GetRoomDetailJoinUrl(ARoomId, JoinUrl, ErrMsg) then
       JoinUrl := '';
     BForm := TFormBroadcastRoom.CreateRoom(AOwner, BJoin.Url, BJoin.Origin, BJoin.RoomToken,
-      BJoin.InviteToken, ApiClient.CurrentUser.Name, IfThen(BJoin.RoomName <> '', BJoin.RoomName, ATitle), JoinUrl);
+      BJoin.InviteToken, ApiClient.CurrentUser.Name, IfThen(BJoin.RoomName <> '', BJoin.RoomName, ATitle), JoinUrl,
+      Cam, Mic);
     try
       if BForm.Start(ErrMsg) then
       begin
