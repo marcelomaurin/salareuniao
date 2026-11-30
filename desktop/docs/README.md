@@ -11,7 +11,7 @@ O aplicativo oferece uma experiência completa no padrão corporativo (estilo **
 - Barra superior de controles rápidos (Timer, Câmera, Microfone, Tela, Levantar a Mão, Chat e Sair).
 - Painel lateral retrátil com Sala de Espera (Lobby), Fila de Fala (FIFO), Chat e Envio de Convites por e-mail.
 - Comunicação WebSocket com o servidor **`bcastd`** (`linuxsrv/broadcast`).
-- Videoconferência integrada via **Chromium (CEF4Delphi)** ou através do navegador padrão.
+- Videoconferência pelo navegador padrão; a tela nativa sobre o `TAIBroadcastClient` do CHATGPT está em construção.
 
 ---
 
@@ -19,7 +19,7 @@ O aplicativo oferece uma experiência completa no padrão corporativo (estilo **
 
 ```text
 desktop/
-├── bin/          # Executáveis finais (.exe), bibliotecas auxiliares e runtime Chromium
+├── bin/          # Executáveis finais (.exe) e bibliotecas auxiliares
 ├── docs/         # Documentação arquitetural, guias e especificação de APIs
 │   ├── README.md                      # Visão geral e guia de início rápido
 │   ├── ARCHITECTURE.md                # Arquitetura interna, camadas e ciclo de vida
@@ -27,8 +27,7 @@ desktop/
 │   ├── BROADCAST_INTEGRATION.md       # Protocolo do bcastd e interface estilo Teams
 │   ├── LAYOUT_AND_INTERACTION.md      # Redimensionamento dinâmico e menu Views
 │   ├── INVITATION_AND_DEEP_LINKING.md # Convites por e-mail, tokens e protocolo salareuniao://
-│   ├── LOBBY_AND_WAITING_ROOM.md      # Sala de espera (lobby) e fluxo de admissão
-│   └── CEF_INTEGRATION.md             # Guia de configuração e uso do CEF4Delphi
+│   └── LOBBY_AND_WAITING_ROOM.md      # Sala de espera (lobby) e fluxo de admissão
 ├── libs/         # Bibliotecas, pacotes locais ou dependências de terceiros
 └── src/          # Código-fonte da aplicação (.lpr, .lpi, .pas, .lfm, .res)
 ```

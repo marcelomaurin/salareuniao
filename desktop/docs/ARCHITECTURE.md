@@ -18,7 +18,7 @@ O sistema foi concebido seguindo o princípio de separação de responsabilidade
 │         ▼                ▼                      ▼               │
 │  ┌───────────────────────────────────────────────────────────┐  │
 │  │              uMeetingView.pas (Videoconferência)          │  │
-│  │     Modo CEF (TChromiumWindow)  OU  Fallback (Navegador)  │  │
+│  │   Navegador padrão (até a tela nativa do TAIBroadcastClient)│  │
 │  └───────────────────────────────────────────────────────────┘  │
 └────────────────────────────────┬───────────────────────────────┘
                                  │
@@ -84,12 +84,10 @@ O sistema foi concebido seguindo o princípio de separação de responsabilidade
 
 ### 2.4. `uMeetingView.pas` (Janela de Videoconferência)
 - Exibe a sala de reunião no cliente desktop.
-- Quando compilado com `USE_CEF4DELPHI`:
-  - Cria um `TChromiumWindow` que renderiza a página da reunião (`/room.php?token=...`).
-  - Permite interação total com áudio, vídeo, WebRTC, chat e compartilhamento de tela.
-  - Solicita fechamento controlado da instância Chromium antes de descarregar a janela.
-- Modo Fallback:
-  - Se a compilação for padrão ou o runtime CEF não estiver disponível, fornece botão para abrir a sala no navegador padrão do sistema operacional (`OpenURL`).
+- Hoje abre a sala no navegador padrão (`uConferenceBrowser.OpenConference`, com o convite do
+  próprio usuário) e mostra esta janela de controle.
+- A tela nativa vai usar o componente `TAIBroadcastClient` do CHATGPT, que fala o protocolo do
+  `bcastd` direto (sem Chromium).
 
 ### 2.5. `uInvites.pas` (Gestão de Convites)
 - Formulário modal aberto para uma sala específica.

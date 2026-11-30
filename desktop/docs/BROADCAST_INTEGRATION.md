@@ -2,10 +2,10 @@
 
 Este documento detalha o **protocolo de videoconferência de alta eficiência do `bcastd`** (`linuxsrv/broadcast`).
 
-> **Situação no programa de mesa:** o programa de mesa usa o protocolo pela própria página da sala,
-> aberta no Chromium embutido (`SalaReuniaoDesktopCEF.lpi`, veja `CEF_INTEGRATION.md`) ou no navegador
-> padrão. Um cliente nativo em Pascal **não existe**: a unidade `uBcastProtocol.pas` da seção 3 é uma
-> especificação para um cliente futuro, não código do projeto.
+> **Situação no programa de mesa:** o cliente nativo está sendo construído sobre o componente
+> `TAIBroadcastClient` do CHATGPT (`pacote/AI Communication/AIBroadcast`). Enquanto a tela nativa não
+> fica pronta, o programa de mesa abre a sala no navegador padrão. A unidade `uBcastProtocol.pas` da
+> seção 3 é só especificação; o código real fica no componente do CHATGPT.
 
 ---
 
@@ -126,7 +126,7 @@ end;
 ## 5. Renderização e Decodificação no Cliente Lazarus
 
 Para consumir e reproduzir o fluxo WebM de forma fluida, o cliente desktop oferece:
-1. **Pipeline Acelerado com CEF4Delphi:**
-   - O componente embutido consome o WebSocket diretamente e alimenta `MediaSource Extensions (MSE)` com `video/webm; codecs="vp8,opus"`, proporcionando aceleração total por GPU (D3D11/OpenGL).
+1. **Cliente nativo `TAIBroadcastClient` (CHATGPT):**
+   - Fala o protocolo direto (WebSocket `ws://`/`wss://`), entrega os pedaços WebM recebidos e envia os do orador; a decodificação e a codificação de vídeo ficam a cargo da aplicação.
 2. **Integração Bidirecional LCL:**
    - O aplicativo nativo Lazarus intercepta todas as mensagens de controle, mantendo a grade visual, botões de ação e moderação perfeitamente sincronizados com o servidor `bcastd`.

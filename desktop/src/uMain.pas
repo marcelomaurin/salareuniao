@@ -127,9 +127,8 @@ implementation
 
 {$R *.lfm}
 
-{ Entra na videoconferência da sala. Com o Chromium embutido, a sala abre na
-  janela própria (uConferenceBrowser). Sem ele, abre no navegador padrão e a
-  janela de controle da reunião (TFormMeetingView) continua aparecendo. }
+{ Entra na videoconferência da sala: abre a sala no navegador padrão e mostra a
+  janela de controle da reunião (TFormMeetingView). }
 procedure OpenMeetingWindow(AOwner: TComponent; ARoomId: Integer; const ATitle: string;
   AForceDevices, AVideoCall: Boolean);
 var
