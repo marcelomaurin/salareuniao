@@ -67,6 +67,24 @@ Sem HTTPS o navegador bloqueia câmera e microfone, e o broadcast (`wss://`)
 não conecta. O certificado gratuito do Let's Encrypt pode ser emitido e
 renovado em **Configurações › Certificado (HTTPS)** (`admin_system.php?tipo=certificado`).
 
+### Caminho rápido: tudo por um script (como root)
+
+```
+sudo bash linuxsrv/ssl/configurar_https.sh --dominio maurinsoft.com.br --email voce@maurinsoft.com.br --www
+```
+
+O script instala o certbot e o auxiliar, testa no ambiente de homologação
+do Let's Encrypt, emite o certificado, troca no `config.php` o `base_url`
+para `https://` e os `public_url` para `wss://` (com cópia de segurança
+`config.php.antes-https-<data>`), troca o `allowed_origin` do
+`/etc/salareuniao/broadcast.conf` para `https://` e reinicia o bcastd.
+Se o teste falhar, ele para sem alterar nada. Opções: `--metodo apache|nginx|webroot`,
+`--pasta` (webroot), `--usuario-php`, `--config`, `--broadcast-conf`,
+`--so-testar` (só testa) e `--sem-emitir` (só ajusta a configuração).
+`--help` mostra todas.
+
+O caminho pela tela, passo a passo, está abaixo.
+
 ### 1. Preparar o servidor (uma vez, como root)
 
 ```
@@ -118,7 +136,7 @@ se está ativa e tem o botão **Renovar agora**.
 Sem acesso root não há `sudo` nem `certbot`, e a aba mostra os requisitos
 pendentes. Nesse caso, ative o SSL gratuito pelo painel da hospedagem.
 
-Detalhes do auxiliar e do sudoers: `linuxsrv/ssl/README.md`.
+Detalhes do auxiliar, do sudoers e do script: `linuxsrv/ssl/README.md`.
 
 ## P2P e NAT
 

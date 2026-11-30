@@ -39,3 +39,21 @@ Depois de emitir, troque no `config.php` o `base_url` para `https://` e o
 
 Sem acesso root não há `sudo` nem `certbot`; a tela mostra os requisitos
 pendentes. Nesse caso, ative o SSL gratuito pelo painel da hospedagem.
+
+## Tudo de uma vez: `configurar_https.sh`
+
+```
+sudo bash linuxsrv/ssl/configurar_https.sh --dominio maurinsoft.com.br --email voce@maurinsoft.com.br --www
+```
+
+1. roda o `instalar.sh`;
+2. testa a emissão (`--dry-run`) e para se falhar, sem alterar nada;
+3. emite e instala o certificado;
+4. troca no `web/config.php` (e no `config.local.php`, se existir) `base_url` para
+   `https://` e os `public_url` para `wss://`, guarda cópia `*.antes-https-<data>` e
+   confere que o arquivo continua válido (senão restaura a cópia);
+5. troca `allowed_origin` do `broadcast.conf` para `https://` e reinicia o
+   `salareuniao-broadcast`.
+
+Rodar de novo é seguro: o que já estiver em https/wss fica como está.
+`--help` lista as opções.
