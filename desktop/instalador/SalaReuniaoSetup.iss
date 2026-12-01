@@ -33,6 +33,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "..\bin\SalaReuniaoDesktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\bin\salareuniao.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\bin\version.txt"; DestDir: "{app}"; Flags: ignoreversion
+; OpenSSL 1.1 32 bits: necessário para HTTPS (o executável é i386-win32 e usa opensslsockets)
+Source: "..\bin\libssl-1_1.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\bin\libcrypto-1_1.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\bin\som\icq.wav"; DestDir: "{app}\som"; Flags: ignoreversion
 
 [Icons]

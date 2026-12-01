@@ -97,9 +97,9 @@ require_once __DIR__ . '/db_versions.php';
 db_apply_pending_versions($pdo);
 
 // Auto-provisioning de tabelas essenciais (executado apenas em páginas web, nunca em APIs de alta frequência)
-// PostgreSQL: o esquema vem de sql/*_pgsql.sql (este bloco usa sintaxe MySQL)
-if (!$isApiRequest && !db_is_pgsql($pdo)) {
-try {
+if (!$isApiRequest) {
+// PostgreSQL: o esquema vem de sql/*_pgsql.sql (este bloco de criação usa sintaxe MySQL)
+if (!db_is_pgsql($pdo)) try {
     $pdo->exec("
         CREATE TABLE IF NOT EXISTS users (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -357,7 +357,7 @@ try {
         }
     } catch (Throwable $e) {}
 
-    // Migrações seguras de colunas em users
+    // Migrações seguras de colunas em users (MySQL; no PostgreSQL e na API: lib/user_schema.php)
     try {
         $colsUsers = $pdo->query("SHOW COLUMNS FROM users")->fetchAll(PDO::FETCH_COLUMN);
         $userColumnMigrations = [
@@ -378,7 +378,11 @@ try {
         }
     } catch (Throwable $e) {}
 
-    // Cria usuário admin padrão se não houver usuários cadastrados
+} catch (Throwable $e) {
+    error_log('SalaReuniao auto-provisioning notice: ' . $e->getMessage());
+}
+
+    // Cria usuário admin padrão se não houver usuários cadastrados (MySQL e PostgreSQL)
     try {
         $userCount = (int)$pdo->query("SELECT COUNT(*) FROM users")->fetchColumn();
         if ($userCount === 0) {
@@ -387,10 +391,6 @@ try {
             $st->execute(['Marcelo Maurin', 'marcelomaurinmartins@maurinsoft.com.br', $defaultPass]);
         }
     } catch (Throwable $e) {}
-
-} catch (Throwable $e) {
-    error_log('SalaReuniao auto-provisioning notice: ' . $e->getMessage());
-}
 
     // Inicializa parâmetros essenciais do sistema
     try {

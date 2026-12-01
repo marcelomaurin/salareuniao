@@ -5,3 +5,19 @@ web/config.local.php
 desktop/src/lib/
 desktop/tests/broadcast_room/lib/
 desktop/tests/broadcast_room/teste_tela
+
+# Segredos e arquivos locais
+.env
+.env.*
+*.log
+*.ini
+web/storage/*
+!web/storage/.gitignore
+!web/storage/.htaccess
+
+# Saídas de compilação do Lazarus/FPC (não usar "lib/" puro: web/lib/ é código)
+desktop/**/lib/
+*.o
+*.ppu
+*.compiled
+backup/

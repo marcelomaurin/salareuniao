@@ -14,6 +14,9 @@ $config=require $configFile;
 require_once __DIR__.'/../../lib/db.php';
 
 $pdo=db_connect($config['db']);
+// Colunas extras de users (cargo, ramal, is_ai...) e tabela sites usadas pelo app Desktop
+require_once __DIR__.'/../../lib/user_schema.php';
+users_ensure_schema($pdo);
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');

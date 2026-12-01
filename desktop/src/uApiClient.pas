@@ -223,6 +223,27 @@ var
 
 implementation
 
+uses
+  uAppLog;
+
+{ Grava no log local (salareuniao_error.log, ao lado do .exe) a resposta do servidor
+  quando ela não é um JSON válido, para diagnosticar erros como HTTP 500. }
+procedure LogHttpFailure(const ARequest: string; AHttp: TFPHTTPClient; const ABody: string);
+var
+  B: string;
+begin
+  try
+    B := StringReplace(StringReplace(ABody, #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]);
+    if Length(B) > 4000 then
+      B := Copy(B, 1, 4000) + '...';
+    if Trim(B) = '' then
+      B := '(corpo vazio)';
+    LogError('API', Format('%s | HTTP %d %s | resposta: %s',
+      [ARequest, AHttp.ResponseStatusCode, AHttp.ResponseStatusText, B]));
+  except
+  end;
+end;
+
 { TApiClient }
 
 constructor TApiClient.Create;
@@ -328,6 +349,7 @@ begin
       on E: Exception do
       begin
         AError := 'Falha de conexão com o servidor: ' + E.Message;
+        LogError('API', 'POST ' + Url + ' | falha de conexão: ' + E.ClassName + ': ' + E.Message);
         Exit;
       end;
     end;
@@ -335,6 +357,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('POST ' + Url, Http, RespBody);
       AError := Format('Resposta inválida do servidor (HTTP %d).', [Http.ResponseStatusCode]);
       Exit;
     end;
@@ -425,6 +448,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('POST ' + FBaseUrl + '/api/v1/auth/change_password.php', Http, RespBody);
       AError := 'Resposta inválida ao alterar senha.';
       Exit;
     end;
@@ -513,6 +537,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('GET ' + Url, Http, RespBody);
       AError := 'Resposta inválida ao listar salas.';
       Exit;
     end;
@@ -583,6 +608,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('GET ' + FBaseUrl + '/api/v1/sites.php', Http, RespBody);
       AError := 'Resposta inválida ao listar sites.';
       Exit;
     end;
@@ -668,6 +694,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('GET ' + FBaseUrl + '/api/v1/tasks.php', Http, RespBody);
       AError := 'Resposta inválida ao listar tarefas.';
       Exit;
     end;
@@ -746,6 +773,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('POST ' + FBaseUrl + '/api/v1/tasks.php', Http, RespBody);
       AError := 'Resposta inválida ao atualizar tarefa.';
       Exit;
     end;
@@ -799,6 +827,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('GET ' + FBaseUrl + '/api/v1/sip.php', Http, RespBody);
       AError := 'Resposta inválida ao buscar SIP.';
       Exit;
     end;
@@ -872,6 +901,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('POST ' + FBaseUrl + '/api/v1/rooms.php', Http, RespBody);
       AError := 'Resposta inválida ao criar sala.';
       Exit;
     end;
@@ -922,6 +952,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('GET ' + Format('%s/api/v1/room.php?id=%d', [FBaseUrl, ARoomId]), Http, RespBody);
       AError := 'Resposta inválida do servidor.';
       Exit;
     end;
@@ -994,6 +1025,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('GET ' + Format('%s/api/v1/room.php?id=%d', [FBaseUrl, ARoomId]), Http, RespBody);
       AError := 'Resposta inválida do servidor.';
       Exit;
     end;
@@ -1065,6 +1097,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('GET ' + Format('%s/api/v1/room.php?id=%d', [FBaseUrl, ARoomId]), Http, RespBody);
       AError := 'Resposta inválida do servidor.';
       Exit;
     end;
@@ -1150,6 +1183,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('POST ' + Format('%s/api/v1/room.php?id=%d', [FBaseUrl, ARoomId]), Http, RespBody);
       AError := 'Resposta inválida do servidor.';
       Exit;
     end;
@@ -1265,6 +1299,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('POST ' + FBaseUrl + '/api/chat_send.php', Http, RespBody);
       AError := 'Resposta inválida ao enviar mensagem.';
       Exit;
     end;
@@ -1320,6 +1355,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('GET ' + FBaseUrl + '/api/v1/users.php', Http, RespBody);
       AError := 'Resposta inválida ao listar usuários.';
       Exit;
     end;
@@ -1456,6 +1492,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('POST ' + FBaseUrl + '/api/v1/dm.php', Http, RespBody);
       AError := 'Resposta inválida ao enviar mensagem.';
       Exit;
     end;
@@ -1536,6 +1573,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('POST ' + FBaseUrl + '/api/v1/dm_file.php', Http, RespBody);
       AError := 'Resposta inválida ao enviar arquivo.';
       Exit;
     end;
@@ -1620,6 +1658,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('POST ' + FBaseUrl + '/api/v1/dm.php', Http, RespBody);
       AError := 'Resposta inválida ao limpar histórico.';
       Exit;
     end;
@@ -1677,6 +1716,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('GET ' + FBaseUrl + '/api/v1/portal_data.php?site=' + EncodeURLElement(APortalSlug) + '&type=docs', Http, RespBody);
       AError := 'Resposta inválida ao listar documentos.';
       Exit;
     end;
@@ -1812,6 +1852,7 @@ begin
     JsonData := ParseJsonSafe(RespBody);
     if not (JsonData is TJSONObject) then
     begin
+      LogHttpFailure('GET ' + FBaseUrl + '/api/v1/portal_data.php?site=' + EncodeURLElement(APortalSlug) + '&type=lists', Http, RespBody);
       AError := 'Resposta inválida ao listar listas.';
       Exit;
     end;
