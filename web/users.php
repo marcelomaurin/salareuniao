@@ -51,23 +51,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'call_
 try {
     if (db_is_pgsql($pdo)) {
         $pdo->exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP NULL');
+        $pdo->exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS cargo VARCHAR(120) NULL');
+        $pdo->exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS sessao VARCHAR(120) NULL');
         $pdo->exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS ramal VARCHAR(40) NULL');
         $pdo->exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS telefone VARCHAR(40) NULL');
+        $pdo->exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_ai SMALLINT NOT NULL DEFAULT 0');
     } else {
         try { $pdo->exec('ALTER TABLE users ADD COLUMN last_seen_at DATETIME NULL'); } catch (Throwable $e) {}
+        try { $pdo->exec('ALTER TABLE users ADD COLUMN cargo VARCHAR(120) NULL'); } catch (Throwable $e) {}
+        try { $pdo->exec('ALTER TABLE users ADD COLUMN sessao VARCHAR(120) NULL'); } catch (Throwable $e) {}
         try { $pdo->exec('ALTER TABLE users ADD COLUMN ramal VARCHAR(40) NULL'); } catch (Throwable $e) {}
         try { $pdo->exec('ALTER TABLE users ADD COLUMN telefone VARCHAR(40) NULL'); } catch (Throwable $e) {}
+        try { $pdo->exec('ALTER TABLE users ADD COLUMN is_ai TINYINT(1) NOT NULL DEFAULT 0'); } catch (Throwable $e) {}
     }
     $pdo->prepare('UPDATE users SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$myId]);
 } catch (Throwable $e) {}
 
+$hasUserCol = static function (string $col) use ($pdo): bool {
+    try {
+        $pdo->query("SELECT {$col} FROM users WHERE 1 = 0");
+        return true;
+    } catch (Throwable $e) {
+        return false;
+    }
+};
+
 $ago60 = db_ago_expr($pdo, 60, 'SECOND');
+$selCargo = $hasUserCol('cargo') ? 'cargo' : 'NULL AS cargo';
+$selSessao = $hasUserCol('sessao') ? 'sessao' : 'NULL AS sessao';
+$selRamal = $hasUserCol('ramal') ? 'ramal' : 'NULL AS ramal';
+$selTel = $hasUserCol('telefone') ? 'telefone' : 'NULL AS telefone';
+$hasAi = $hasUserCol('is_ai');
+$selAi = $hasAi ? 'is_ai' : '0 AS is_ai';
+$selOnline = $hasUserCol('last_seen_at')
+    ? "CASE WHEN last_seen_at IS NOT NULL AND last_seen_at >= {$ago60} THEN 1 ELSE 0 END AS is_online"
+    : '0 AS is_online';
+$orderAi = $hasAi ? 'is_ai DESC, ' : '';
+
 $st = $pdo->query("
-    SELECT id, name, email, role, cargo, sessao, ramal, telefone, is_ai,
-           CASE WHEN last_seen_at IS NOT NULL AND last_seen_at >= {$ago60} THEN 1 ELSE 0 END AS is_online
+    SELECT id, name, email, role, {$selCargo}, {$selSessao}, {$selRamal}, {$selTel}, {$selAi},
+           {$selOnline}
     FROM users
     WHERE active = 1
-    ORDER BY is_ai DESC, is_online DESC, name ASC
+    ORDER BY {$orderAi}is_online DESC, name ASC
 ");
 $users = $st->fetchAll() ?: [];
 
@@ -79,12 +105,8 @@ foreach ($users as $u) {
 asort($cargos);
 
 $sipHost = explode(':', (string)($_SERVER['HTTP_HOST'] ?? 'localhost'))[0] . ':5060';
-try {
-    $stSip = $pdo->prepare("SELECT param_value FROM system_parameters WHERE param_key = 'sip.server_uri' LIMIT 1");
-    $stSip->execute();
-    $sv = trim((string)($stSip->fetchColumn() ?: ''));
-    if ($sv !== '') $sipHost = preg_replace('/^sip:/i', '', $sv);
-} catch (Throwable $e) {}
+$sv = trim((string)get_system_parameter('sip.server_uri', ''));
+if ($sv !== '') $sipHost = preg_replace('/^sip:/i', '', $sv);
 
 portal_layout_start('Usuários do Sistema', $user);
 ?>

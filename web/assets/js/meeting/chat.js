@@ -8,6 +8,8 @@
   let lastChatId = 0;
   let chatOpen = false;
   let chatUnread = 0;
+  let chatPollRunning = false;
+  let chatPollTimer = null;
 
   function appendChatMessage(m) {
     const wrap = document.getElementById('chatMessages');
@@ -98,19 +100,28 @@
   }
 
   async function pollChat() {
+    if (chatPollRunning) return;
     if (window.MeetingApp?.isLeaving() || window.MeetingSignaling?.isWsReady()) return;
+    chatPollRunning = true;
     const cfg = window.MEETING_CONFIG;
 
     try {
       const resp = await fetch(`api/chat_poll.php?token=${encodeURIComponent(cfg.TOKEN)}&after=${lastChatId}`, { cache: 'no-store' });
-      const d = await resp.json();
-      for (const m of (d.messages || [])) {
-        appendChatMessage(m);
+      if (resp.ok) {
+        const d = await resp.json();
+        for (const m of (d.messages || [])) {
+          appendChatMessage(m);
+        }
       }
     } catch (e) {
       // Erro transitório de poll
+    } finally {
+      chatPollRunning = false;
     }
-    setTimeout(pollChat, 1500);
+    if (!window.MeetingApp?.isLeaving() && !window.MeetingSignaling?.isWsReady()) {
+      clearTimeout(chatPollTimer);
+      chatPollTimer = setTimeout(pollChat, 1500);
+    }
   }
 
   async function sendChatMessage(text) {

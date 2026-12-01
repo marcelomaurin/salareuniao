@@ -357,6 +357,27 @@ try {
         }
     } catch (Throwable $e) {}
 
+    // Migrações seguras de colunas em users
+    try {
+        $colsUsers = $pdo->query("SHOW COLUMNS FROM users")->fetchAll(PDO::FETCH_COLUMN);
+        $userColumnMigrations = [
+            'cargo' => 'VARCHAR(120) NULL',
+            'sessao' => 'VARCHAR(120) NULL',
+            'superior_id' => 'BIGINT UNSIGNED NULL',
+            'site_id' => 'BIGINT UNSIGNED NULL',
+            'ramal' => 'VARCHAR(40) NULL',
+            'telefone' => 'VARCHAR(40) NULL',
+            'must_change_password' => 'TINYINT(1) NOT NULL DEFAULT 0',
+            'last_seen_at' => 'DATETIME NULL',
+            'is_ai' => 'TINYINT(1) NOT NULL DEFAULT 0',
+        ];
+        foreach ($userColumnMigrations as $colName => $colDef) {
+            if (!in_array($colName, $colsUsers, true)) {
+                try { $pdo->exec("ALTER TABLE users ADD COLUMN {$colName} {$colDef}"); } catch (Throwable $e) {}
+            }
+        }
+    } catch (Throwable $e) {}
+
     // Cria usuário admin padrão se não houver usuários cadastrados
     try {
         $userCount = (int)$pdo->query("SELECT COUNT(*) FROM users")->fetchColumn();

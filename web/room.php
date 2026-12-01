@@ -2557,7 +2557,7 @@ if ($isLocalPresenter) {
       TOKEN: <?=json_encode($token)?>,
       ICE_SERVERS: <?=$ice?>,
       WS_URL: <?=json_encode($wsUrl)?>,
-      WS_CONTROL_URL: <?=json_encode(!empty($config['websocket']['control_url']) ? (string)$config['websocket']['control_url'] : ($wsEnabled ? rtrim(str_replace('/ws', '', $wsUrl), '/') . '/control' : 'wss://maurinsoft.com.br/control'))?>,
+      WS_CONTROL_URL: <?=json_encode(!empty($config['websocket']['control_url']) ? (string)$config['websocket']['control_url'] : ($wsEnabled ? rtrim(str_replace('/ws', '', $wsUrl), '/') . '/control' : ''))?>,
       WS_ENABLED: <?=json_encode($wsEnabled)?>,
       WS_RECONNECT_MS: <?=$wsReconnect?>,
       RELAY_MODE: <?=json_encode($relayMode)?>,
@@ -2594,7 +2594,7 @@ if ($isLocalPresenter) {
   <script src="assets/js/meeting/control.js?v=20261003_40"></script>
   <script src="assets/js/meeting/presentation.js?v=20261003_40"></script>
   <script src="assets/js/meeting/files.js?v=20261003_40"></script>
-  <script src="assets/js/meeting/chat.js?v=20261003_40"></script>
+  <script src="assets/js/meeting/chat.js?v=20261130_01"></script>
   <script src="assets/js/meeting/testcall.js?v=20261128_01"></script>
   <script src="assets/js/meeting/diagnostics.js?v=20261003_40"></script>
   <script src="assets/js/meeting/meeting.js?v=20261003_40"></script>

@@ -18,6 +18,7 @@ try {
         $pdo->exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS ramal VARCHAR(40) NULL");
         $pdo->exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS telefone VARCHAR(40) NULL");
         $pdo->exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password SMALLINT NOT NULL DEFAULT 0");
+        $pdo->exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_ai SMALLINT NOT NULL DEFAULT 0");
     } else {
         try { $pdo->exec("ALTER TABLE users ADD COLUMN cargo VARCHAR(120) NULL"); } catch (Throwable $e) {}
         try { $pdo->exec("ALTER TABLE users ADD COLUMN sessao VARCHAR(120) NULL"); } catch (Throwable $e) {}
@@ -27,6 +28,7 @@ try {
         try { $pdo->exec("ALTER TABLE users ADD COLUMN ramal VARCHAR(40) NULL"); } catch (Throwable $e) {}
         try { $pdo->exec("ALTER TABLE users ADD COLUMN telefone VARCHAR(40) NULL"); } catch (Throwable $e) {}
         try { $pdo->exec("ALTER TABLE users ADD COLUMN must_change_password TINYINT(1) NOT NULL DEFAULT 0"); } catch (Throwable $e) {}
+        try { $pdo->exec("ALTER TABLE users ADD COLUMN is_ai TINYINT(1) NOT NULL DEFAULT 0"); } catch (Throwable $e) {}
     }
 } catch (Throwable $e) {}
 
@@ -195,12 +197,17 @@ try {
         $sitesList = $pdo->query("SELECT id, name FROM sites WHERE active = 1 ORDER BY name ASC")->fetchAll();
     } catch (Throwable $e) {}
 
+    $hasAiCol = true;
+    try { $pdo->query("SELECT is_ai FROM users WHERE 1 = 0"); } catch (Throwable $e) { $hasAiCol = false; }
+    $selAi = $hasAiCol ? 'COALESCE(u.is_ai, 0) as is_ai' : '0 as is_ai';
+    $ordAi = $hasAiCol ? 'COALESCE(u.is_ai, 0) DESC, ' : '';
+
     $users = $pdo->query("
-        SELECT u.id, u.name, u.email, u.role, u.cargo, u.sessao, u.superior_id, u.site_id, COALESCE(u.is_ai, 0) as is_ai, sup.name as superior_name, u.active, u.created_at,
+        SELECT u.id, u.name, u.email, u.role, u.cargo, u.sessao, u.superior_id, u.site_id, {$selAi}, sup.name as superior_name, u.active, u.created_at,
           (SELECT COUNT(*) FROM rooms WHERE owner_user_id = u.id) as rooms_count
         FROM users u
         LEFT JOIN users sup ON sup.id = u.superior_id
-        ORDER BY COALESCE(u.is_ai, 0) DESC, u.role DESC, u.name ASC
+        ORDER BY {$ordAi}u.role DESC, u.name ASC
     ")->fetchAll();
 } catch (Throwable $e) {
     $stats = ['total' => 0, 'admins' => 0, 'actives' => 0, 'inactives' => 0];
