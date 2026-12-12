@@ -6,7 +6,7 @@ if (!defined('IS_API')) {
 }
 
 /**
- * Autentica o participante do Relay HTTP com cache multi-nível (memória + /tmp + disco)
+ * Autentica o participante do Relay HTTP com cache em memória e em storage/tokens
  * para evitar qualquer consulta ou sobrecarga no MySQL na Hospedagem Compartilhada (Hostinger).
  */
 function get_relay_auth_info(string $token): ?array {
@@ -21,12 +21,13 @@ function get_relay_auth_info(string $token): ?array {
     }
 
     $hash = md5($token);
+    // Só storage/tokens (protegido por .htaccess). A pasta temporária do sistema não é usada:
+    // em hospedagem compartilhada ela pode ser lida por outros usuários do servidor.
     $files = [
-        sys_get_temp_dir() . '/tok_' . $hash . '.json',
         __DIR__ . '/../storage/tokens/' . $hash . '.json'
     ];
 
-    // 1. Tenta carregar do cache em /tmp ou em storage/tokens (12 horas)
+    // 1. Tenta carregar do cache em storage/tokens (validade de 5 minutos)
     foreach ($files as $f) {
         if (is_file($f)) {
             $raw = @file_get_contents($f);
@@ -62,7 +63,7 @@ function get_relay_auth_info(string $token): ?array {
         ];
 
         $payload = json_encode([
-            'exp' => time() + 43200,
+            'exp' => time() + 300,
             'data' => $data
         ], JSON_UNESCAPED_SLASHES);
 

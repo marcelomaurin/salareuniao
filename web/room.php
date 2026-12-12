@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/lib/bootstrap.php';
+require_once __DIR__ . '/lib/room_access.php';
 header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
 header("Pragma: no-cache");
 header("Expires: 0");
@@ -64,9 +65,10 @@ $canAdmit = $isRoomAdmin;
 // Garante subpasta storage/<room_id> dinâmica criada
 get_room_storage_dir((int)$me['room_id']);
 
-// Pré-aquece o cache de autenticação do Relay HTTP em disco e em /tmp (12 horas)
+// Pré-aquece o cache de autenticação do Relay HTTP em storage/tokens (protegido por .htaccess).
+// Validade curta: um participante expulso perde o acesso em poucos minutos mesmo se a remoção do cache falhar.
 $tokenCacheData = json_encode([
-    'exp' => time() + 43200,
+    'exp' => time() + 300,
     'data' => [
         'room_id' => (int)$me['room_id'],
         'participant_key' => preg_replace('/[^a-zA-Z0-9_\-]/', '', (string)$me['participant_key'])
@@ -78,7 +80,6 @@ if (!is_dir($tokenCacheDir)) {
     @mkdir($tokenCacheDir, 0775, true);
 }
 @file_put_contents($tokenCacheDir . '/' . md5($token) . '.json', $tokenCacheData, LOCK_EX);
-@file_put_contents(sys_get_temp_dir() . '/tok_' . md5($token) . '.json', $tokenCacheData, LOCK_EX);
 
 $cursorQuery = $pdo->prepare('SELECT COALESCE(MAX(id), 0) FROM signaling_messages WHERE room_id=?');
 $cursorQuery->execute([$me['room_id']]);
@@ -2689,7 +2690,7 @@ if ($isLocalPresenter) {
       <div>
         <h4>Quem pode entrar</h4>
         <div class="hd-vis">
-          <label id="hdVisPublic"><input type="radio" name="hdVis" value="public" onchange="HostPanel.setVisibility('public')"> <span><strong>Pública</strong><br><span class="hd-muted">Qualquer pessoa com o link entra direto; usuários do site veem e entram pela tela inicial.</span></span></label>
+<?php if (room_public_allowed()): ?>          <label id="hdVisPublic"><input type="radio" name="hdVis" value="public" onchange="HostPanel.setVisibility('public')"> <span><strong>Pública</strong><br><span class="hd-muted">Qualquer pessoa com o link entra direto; usuários do site veem e entram pela tela inicial.</span></span></label><?php endif; ?>
           <label id="hdVisPrivate"><input type="radio" name="hdVis" value="private" onchange="HostPanel.setVisibility('private')"> <span><strong>Privada</strong><br><span class="hd-muted">Usuários veem a sala, mas só entram por convite, com sua aprovação.</span></span></label>
         </div>
       </div>
@@ -2724,7 +2725,7 @@ if ($isLocalPresenter) {
       }
       function renderVis(v) {
         document.querySelectorAll('input[name=hdVis]').forEach(i => { i.checked = (i.value === v); });
-        document.getElementById('hdVisPublic').classList.toggle('on', v === 'public');
+        const hvp = document.getElementById('hdVisPublic'); if (hvp) hvp.classList.toggle('on', v === 'public');
         document.getElementById('hdVisPrivate').classList.toggle('on', v === 'private');
       }
       async function load() {

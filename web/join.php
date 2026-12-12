@@ -67,7 +67,7 @@ if (is_ip_banned_in_room($pdo, $roomId, $clientIp)) {
 $roomName = $invite ? $invite['room_name'] : $room['name'];
 $roomStatus = $invite ? $invite['room_status'] : $room['status'];
 // Sala pública e aberta: entra direto, sem sala de espera
-$roomIsPublic = (($invite ? ($invite['visibility'] ?? '') : ($room['visibility'] ?? '')) === 'public') && $roomStatus === 'open';
+$roomIsPublic = room_public_allowed() && (($invite ? ($invite['visibility'] ?? '') : ($room['visibility'] ?? '')) === 'public') && $roomStatus === 'open';
 
 // Se a sala estiver fechada ou cancelada
 if ($roomStatus !== 'open' && $roomStatus !== 'scheduled') {

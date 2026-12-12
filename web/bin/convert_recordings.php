@@ -7,6 +7,8 @@ declare(strict_types=1);
  * - gravações "recording" sem pedaços novos há mais de 3 minutos (navegador fechou);
  * - gravações "pending" (o ffmpeg não estava disponível na hora);
  * - ou uma gravação específica: php bin/convert_recordings.php <id>
+ * - cifra gravações antigas que ficaram em claro, cancela pedidos de autorização
+ *   abandonados e exclui as gravações vencidas pelo prazo de guarda.
  *
  * Agende no cron (a cada 5 minutos):
  *   0-59/5 * * * * php /var/www/salareuniao/bin/convert_recordings.php >> /var/log/salareuniao-recordings.log 2>&1
@@ -48,4 +50,23 @@ foreach ($ids as $id) {
     }
     $ok = recordings_convert($pdo, $id);
     echo '[' . date('c') . "] gravação #$id: " . ($ok ? 'MP4 pronto' : 'falhou/pendente') . "\n";
+}
+
+// Cifra gravações prontas que ainda estão em claro (feitas antes de ligar a criptografia).
+if (recordings_encryption_enabled() && !isset($argv[1])) {
+    $st = $pdo->query("SELECT * FROM room_recordings WHERE status = 'ready' AND file_name IS NOT NULL AND file_name NOT LIKE '%.enc' ORDER BY id");
+    foreach ($st->fetchAll() as $rec) {
+        $ok = recordings_encrypt_ready($pdo, $rec);
+        echo '[' . date('c') . "] gravação #{$rec['id']}: " . ($ok ? 'cifrada' : 'não foi possível cifrar') . "\n";
+    }
+}
+
+// Pedidos de autorização abandonados há mais de 30 minutos.
+$abandonado = db_ago_expr($pdo, 30, 'MINUTE');
+$pdo->exec("UPDATE room_recordings SET status = 'cancelled', ended_at = NOW() WHERE status = 'awaiting_consent' AND started_at < $abandonado");
+
+// Prazo de guarda ('seguranca' => ['dias_guarda_gravacoes' => N]).
+$excluidas = recordings_purge_expired($pdo);
+if ($excluidas > 0) {
+    echo '[' . date('c') . "] $excluidas gravação(ões) excluída(s) pelo prazo de guarda\n";
 }

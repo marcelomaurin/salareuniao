@@ -13,6 +13,11 @@ declare(strict_types=1);
  *  4. Ao parar, o servidor converte/ajusta com ffmpeg para .mp4 (H.264 + AAC,
  *     faststart) e a gravação aparece em room_history.php.
  *
+ * Segurança (config.php, chave 'seguranca'):
+ *  - exigir_consentimento_gravacao  cada participante autoriza antes de a gravação começar
+ *  - cifrar_gravacoes / chave_gravacoes  MP4 final cifrado no disco (AES-256-GCM)
+ *  - dias_guarda_gravacoes  exclusão automática pelo bin/convert_recordings.php
+ *
  * Parâmetros (system_parameters):
  *  - recording.ffmpeg_path  caminho do ffmpeg (padrão "ffmpeg")
  *  - recording.max_mb       tamanho máximo de uma gravação (padrão 4096)
@@ -71,9 +76,308 @@ function recordings_ensure_table(PDO $pdo): void
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             ");
         }
+        if (db_is_pgsql($pdo)) {
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS room_recording_consents (
+                    id BIGSERIAL PRIMARY KEY,
+                    recording_id BIGINT NOT NULL,
+                    room_id BIGINT NOT NULL,
+                    participant_key VARCHAR(64) NOT NULL,
+                    display_name VARCHAR(120) NOT NULL DEFAULT '',
+                    decision VARCHAR(20) NOT NULL DEFAULT 'pending',
+                    requested_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    decided_at TIMESTAMP NULL,
+                    ip_address VARCHAR(64) NULL,
+                    user_agent VARCHAR(255) NULL,
+                    UNIQUE (recording_id, participant_key)
+                )
+            ");
+        } else {
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS room_recording_consents (
+                    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                    recording_id BIGINT UNSIGNED NOT NULL,
+                    room_id BIGINT UNSIGNED NOT NULL,
+                    participant_key VARCHAR(64) NOT NULL,
+                    display_name VARCHAR(120) NOT NULL DEFAULT '',
+                    decision VARCHAR(20) NOT NULL DEFAULT 'pending',
+                    requested_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    decided_at DATETIME NULL,
+                    ip_address VARCHAR(64) NULL,
+                    user_agent VARCHAR(255) NULL,
+                    UNIQUE KEY uq_rec_consent (recording_id, participant_key),
+                    INDEX idx_rec_consent_room (room_id, participant_key)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            ");
+        }
     } catch (Throwable $e) {
         error_log('room_recordings ensure: ' . $e->getMessage());
     }
+}
+
+/* ---------- Consentimento dos participantes ---------- */
+
+function recordings_consent_required(): bool
+{
+    return (bool)seguranca_opcao('exigir_consentimento_gravacao');
+}
+
+/** Pede autorização a um participante (não muda uma resposta já dada). */
+function recordings_consent_add(PDO $pdo, int $recId, int $roomId, string $key, string $name, string $decision = 'pending'): void
+{
+    $st = $pdo->prepare('SELECT id FROM room_recording_consents WHERE recording_id = ? AND participant_key = ? LIMIT 1');
+    $st->execute([$recId, $key]);
+    if ($st->fetchColumn()) {
+        return;
+    }
+    $decidedAt = $decision === 'pending' ? 'NULL' : 'CURRENT_TIMESTAMP';
+    $pdo->prepare("INSERT INTO room_recording_consents (recording_id, room_id, participant_key, display_name, decision, decided_at, ip_address, user_agent)
+                   VALUES (?, ?, ?, ?, ?, $decidedAt, ?, ?)")
+        ->execute([$recId, $roomId, $key, mb_substr($name, 0, 120), $decision,
+                   $decision === 'pending' ? null : client_ip(),
+                   $decision === 'pending' ? null : substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 255)]);
+}
+
+function recordings_consent_list(PDO $pdo, int $recId): array
+{
+    try {
+        $st = $pdo->prepare('SELECT participant_key, display_name, decision, requested_at, decided_at, ip_address
+                             FROM room_recording_consents WHERE recording_id = ? ORDER BY id');
+        $st->execute([$recId]);
+        return $st->fetchAll();
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+/** Resumo: quantos aceitaram, recusaram e ainda não responderam. */
+function recordings_consent_summary(array $list): array
+{
+    $sum = ['accepted' => 0, 'declined' => 0, 'pending' => 0, 'total' => count($list)];
+    foreach ($list as $c) {
+        $d = (string)$c['decision'];
+        if (isset($sum[$d])) {
+            $sum[$d]++;
+        }
+    }
+    return $sum;
+}
+
+/* ---------- Criptografia das gravações no disco ---------- */
+
+const RECORDINGS_ENC_MAGIC = 'SRENC1';
+const RECORDINGS_ENC_BLOCK = 1048576; // 1 MiB de vídeo por bloco
+const RECORDINGS_ENC_OVERHEAD = 28;    // 12 bytes de nonce + 16 de etiqueta GCM
+
+function recordings_encryption_enabled(): bool
+{
+    return (bool)seguranca_opcao('cifrar_gravacoes') && function_exists('openssl_encrypt')
+        && in_array('aes-256-gcm', openssl_get_cipher_methods(), true);
+}
+
+/**
+ * Chave de 32 bytes. Vem de config.php ('seguranca' => ['chave_gravacoes' => base64 ou hex])
+ * ou de storage/.chave_gravacoes, criada na primeira gravação.
+ */
+function recordings_key(): string
+{
+    static $key = null;
+    if ($key !== null) {
+        return $key;
+    }
+    $cfg = trim((string)seguranca_opcao('chave_gravacoes', ''));
+    if ($cfg !== '') {
+        $raw = ctype_xdigit($cfg) && strlen($cfg) === 64 ? hex2bin($cfg) : base64_decode($cfg, true);
+        if (!is_string($raw) || strlen($raw) !== 32) {
+            throw new RuntimeException('chave_gravacoes inválida: use 32 bytes em base64 ou 64 caracteres hexadecimais.');
+        }
+        return $key = $raw;
+    }
+    $file = __DIR__ . '/../storage/.chave_gravacoes';
+    if (!is_file($file)) {
+        $dir = dirname($file);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+        $fh = @fopen($file, 'x');
+        if ($fh) {
+            fwrite($fh, base64_encode(random_bytes(32)) . "\n");
+            fclose($fh);
+            @chmod($file, 0600);
+        }
+    }
+    $raw = base64_decode(trim((string)@file_get_contents($file)), true);
+    if (!is_string($raw) || strlen($raw) !== 32) {
+        throw new RuntimeException('Não foi possível ler a chave das gravações em storage/.chave_gravacoes.');
+    }
+    return $key = $raw;
+}
+
+function recordings_is_encrypted_name(string $name): bool
+{
+    return substr($name, -4) === '.enc';
+}
+
+/** Nome do arquivo para quem baixa (sem o .enc). */
+function recordings_public_name(string $name): string
+{
+    return recordings_is_encrypted_name($name) ? substr($name, 0, -4) : $name;
+}
+
+/**
+ * Cifra $src em $dst em blocos de 1 MiB com AES-256-GCM (cada bloco com nonce próprio e o
+ * número do bloco como dado autenticado), o que permite assistir com avanço/retrocesso.
+ */
+function recordings_encrypt_file(string $src, string $dst): bool
+{
+    $key = recordings_key();
+    $in = @fopen($src, 'rb');
+    $out = @fopen($dst, 'wb');
+    if (!$in || !$out) {
+        if ($in) fclose($in);
+        if ($out) fclose($out);
+        return false;
+    }
+    fwrite($out, RECORDINGS_ENC_MAGIC . pack('N', RECORDINGS_ENC_BLOCK));
+    $i = 0;
+    $ok = true;
+    while (!feof($in)) {
+        $buf = '';
+        while (strlen($buf) < RECORDINGS_ENC_BLOCK && !feof($in)) {
+            $part = fread($in, RECORDINGS_ENC_BLOCK - strlen($buf));
+            if ($part === false) {
+                break;
+            }
+            $buf .= $part;
+        }
+        if ($buf === '') {
+            break;
+        }
+        $nonce = random_bytes(12);
+        $tag = '';
+        $ct = openssl_encrypt($buf, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $nonce, $tag, pack('J', $i));
+        if ($ct === false || fwrite($out, $nonce . $ct . $tag) === false) {
+            $ok = false;
+            break;
+        }
+        $i++;
+    }
+    fclose($in);
+    fclose($out);
+    if (!$ok) {
+        @unlink($dst);
+    }
+    return $ok;
+}
+
+/** Tamanho do vídeo original guardado num arquivo cifrado. */
+function recordings_plain_size(string $path): int
+{
+    clearstatcache(true, $path);
+    $total = (int)filesize($path);
+    $body = $total - 10;
+    if ($body <= 0) {
+        return 0;
+    }
+    $full = RECORDINGS_ENC_BLOCK + RECORDINGS_ENC_OVERHEAD;
+    $blocks = intdiv($body, $full);
+    $rest = $body % $full;
+    return $blocks * RECORDINGS_ENC_BLOCK + ($rest > 0 ? $rest - RECORDINGS_ENC_OVERHEAD : 0);
+}
+
+/** Envia ao navegador os bytes $start..$end do vídeo, decifrando só os blocos necessários. */
+function recordings_stream_encrypted(string $path, int $start, int $end): bool
+{
+    $key = recordings_key();
+    $fh = @fopen($path, 'rb');
+    if (!$fh) {
+        return false;
+    }
+    $head = fread($fh, 10);
+    if ($head === false || substr($head, 0, 6) !== RECORDINGS_ENC_MAGIC) {
+        fclose($fh);
+        return false;
+    }
+    $bs = unpack('N', substr($head, 6, 4))[1];
+    $full = $bs + RECORDINGS_ENC_OVERHEAD;
+    for ($i = intdiv($start, $bs); $i <= intdiv($end, $bs) && !connection_aborted(); $i++) {
+        fseek($fh, 10 + $i * $full);
+        $raw = fread($fh, $full);
+        if ($raw === false || strlen($raw) <= RECORDINGS_ENC_OVERHEAD) {
+            break;
+        }
+        $nonce = substr($raw, 0, 12);
+        $tag = substr($raw, -16);
+        $plain = openssl_decrypt(substr($raw, 12, -16), 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $nonce, $tag, pack('J', $i));
+        if ($plain === false) {
+            fclose($fh);
+            return false; // arquivo alterado ou chave errada
+        }
+        $blockStart = $i * $bs;
+        $from = max($start, $blockStart) - $blockStart;
+        $to = min($end, $blockStart + strlen($plain) - 1) - $blockStart;
+        echo substr($plain, $from, $to - $from + 1);
+        flush();
+    }
+    fclose($fh);
+    return true;
+}
+
+/** Cifra uma gravação pronta que ainda está em claro. */
+function recordings_encrypt_ready(PDO $pdo, array $rec): bool
+{
+    if (empty($rec['id'])) {
+        return false;
+    }
+    $name = (string)$rec['file_name'];
+    if ($rec['status'] !== 'ready' || $name === '' || recordings_is_encrypted_name($name) || !recordings_encryption_enabled()) {
+        return false;
+    }
+    $dir = recordings_dir((int)$rec['room_id']);
+    $src = $dir . '/' . basename($name);
+    if (!is_file($src)) {
+        return false;
+    }
+    $dst = $src . '.enc';
+    if (!recordings_encrypt_file($src, $dst)) {
+        return false;
+    }
+    $pdo->prepare('UPDATE room_recordings SET file_name = ? WHERE id = ?')->execute([basename($dst), (int)$rec['id']]);
+    @unlink($src);
+    return true;
+}
+
+/* ---------- Prazo de guarda ---------- */
+
+/** Apaga arquivos e registro de uma gravação. */
+function recordings_delete(PDO $pdo, array $rec): void
+{
+    $dir = recordings_dir((int)$rec['room_id']);
+    foreach ([(string)$rec['file_name'], (string)$rec['source_name']] as $f) {
+        if ($f !== '' && is_file($dir . '/' . basename($f))) {
+            @unlink($dir . '/' . basename($f));
+        }
+    }
+    $pdo->prepare('DELETE FROM room_recording_consents WHERE recording_id = ?')->execute([(int)$rec['id']]);
+    $pdo->prepare('DELETE FROM room_recordings WHERE id = ?')->execute([(int)$rec['id']]);
+}
+
+/** Exclui as gravações mais antigas que o prazo de guarda. Retorna quantas foram excluídas. */
+function recordings_purge_expired(PDO $pdo): int
+{
+    $dias = (int)seguranca_opcao('dias_guarda_gravacoes');
+    if ($dias <= 0) {
+        return 0;
+    }
+    $limite = db_ago_expr($pdo, $dias, 'DAY');
+    $st = $pdo->query("SELECT * FROM room_recordings WHERE started_at < $limite AND status <> 'recording' ORDER BY id");
+    $n = 0;
+    foreach ($st->fetchAll() as $rec) {
+        recordings_delete($pdo, $rec);
+        audit_log('room.recording_expired', 'room', (int)$rec['room_id'], ['recording_id' => (int)$rec['id'], 'dias_guarda' => $dias]);
+        $n++;
+    }
+    return $n;
 }
 
 /** Pasta protegida das gravações (fora do acesso direto pelo navegador). */
@@ -198,6 +502,7 @@ function recordings_convert(PDO $pdo, int $id): bool
             $pdo->prepare("UPDATE room_recordings SET status = 'ready', file_name = ?, file_size = ?, converted_at = NOW(),
                            error_message = 'Publicado sem ffmpeg (MP4 fragmentado do navegador).' WHERE id = ?")
                 ->execute([$mp4Name, (int)@filesize($dst), $id]);
+            recordings_encrypt_ready($pdo, recordings_get($pdo, $id) ?? []);
             return true;
         }
         $pdo->prepare("UPDATE room_recordings SET status = 'pending', error_message = ? WHERE id = ?")
@@ -234,6 +539,7 @@ function recordings_convert(PDO $pdo, int $id): bool
                    duration_seconds = CASE WHEN ? > 0 THEN ? ELSE duration_seconds END, error_message = NULL WHERE id = ?")
         ->execute([$mp4Name, (int)filesize($dst), $duration, $duration, $id]);
     @unlink($src);
+    recordings_encrypt_ready($pdo, recordings_get($pdo, $id) ?? []);
     return true;
 }
 

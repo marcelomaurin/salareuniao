@@ -82,6 +82,13 @@ if ($target && !empty($target['id'])) {
 }
 $pdo->prepare("UPDATE room_invites SET status = 'rejected' WHERE room_id = ? AND participant_key = ?")->execute([$roomId, $targetKey]);
 
+// Remove o cache de autenticação do participante expulso, para ele perder o acesso na hora
+$stTok = $pdo->prepare("SELECT token FROM room_invites WHERE room_id = ? AND participant_key = ?");
+$stTok->execute([$roomId, $targetKey]);
+foreach ($stTok->fetchAll() as $tokRow) {
+    token_cache_forget((string)($tokRow['token'] ?? ''));
+}
+
 // 5. Finaliza registro de frequência (SQL portável) e remove presença imediata
 room_attendance_close($pdo, $roomId, $targetKey);
 $pdo->prepare("DELETE FROM room_presence WHERE room_id = ? AND participant_key = ?")->execute([$roomId, $targetKey]);

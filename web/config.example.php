@@ -1,5 +1,24 @@
 <?php
 return [
+    // Segurança (valores padrão pensados para uso com dados de pacientes).
+    'seguranca' => [
+        // Redireciona para HTTPS quando app.base_url começa com https://
+        'forcar_https' => true,
+        // false = toda sala é privada: convidados sempre passam pela sala de espera
+        'permitir_salas_publicas' => false,
+        // false = teste.php só abre para administrador depois da instalação
+        'liberar_pagina_teste' => false,
+        // Cada participante precisa aceitar antes de a gravação começar
+        'exigir_consentimento_gravacao' => true,
+        // Cifra as gravações no disco (AES-256-GCM). A chave fica em 'chave_gravacoes'
+        // ou, se vazia, em storage/.chave_gravacoes (gerada sozinha). Guarde cópia da chave:
+        // sem ela as gravações não podem ser abertas.
+        'cifrar_gravacoes' => true,
+        'chave_gravacoes' => '',
+        // Dias de guarda das gravações; 0 = sem exclusão automática.
+        // A exclusão roda em bin/convert_recordings.php (cron).
+        'dias_guarda_gravacoes' => 0,
+    ],
     'db' => [
         'host' => '127.0.0.1',
         'port' => 3306,
@@ -75,6 +94,8 @@ return [
         // Servidor TURN (Essencial para Hospedagem Compartilhada como Hostinger, cPanel, hPanel)
         // Para hospedar sem VPS, use um provedor TURN gratuito (ex: Metered.ca com 50GB/mês grátis)
         // ou um servidor Coturn próprio com static-auth-secret.
+        // ATENÇÃO: em teleconsulta ou com dados de pacientes, use um Coturn PRÓPRIO da instituição.
+        // Com um provedor externo, o áudio e o vídeo das consultas passam pelo servidor de terceiros.
         'turn' => [
             'enabled' => false,
             // Exemplo com Metered.ca (Hospedagem Compartilhada Hostinger):

@@ -19,11 +19,56 @@ $isApiRequest = defined('IS_API')
     || (isset($_SERVER['REQUEST_URI']) && (strpos($_SERVER['REQUEST_URI'], '/api/') !== false))
     || (isset($_SERVER['SCRIPT_NAME']) && (strpos($_SERVER['SCRIPT_NAME'], '/api/') !== false));
 
-if (!$isApiRequest && session_status() !== PHP_SESSION_ACTIVE) {
-    session_name($config['app']['session_name'] ?? 'MAURINSOFTSESSID');
-    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+/**
+ * Opções de segurança (config.php, chave 'seguranca'). Valores padrão pensados para uso
+ * com dados de pacientes: HTTPS obrigatório e salas sempre privadas.
+ */
+function seguranca_opcao(string $chave, mixed $padrao = null): mixed {
+    global $config;
+    $padroes = [
+        'forcar_https' => true,
+        'permitir_salas_publicas' => false,
+        'liberar_pagina_teste' => false,
+        'exigir_consentimento_gravacao' => true,
+        'cifrar_gravacoes' => true,
+        'dias_guarda_gravacoes' => 0,
+    ];
+    $sec = (isset($config['seguranca']) && is_array($config['seguranca'])) ? $config['seguranca'] : [];
+    if (array_key_exists($chave, $sec)) {
+        return $sec[$chave];
+    }
+    return $padrao ?? ($padroes[$chave] ?? null);
+}
+
+function requisicao_https(): bool {
+    return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
         || (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https')
         || (!empty($_SERVER['SERVER_PORT']) && (int)$_SERVER['SERVER_PORT'] === 443);
+}
+
+// HTTPS obrigatório quando o endereço público configurado é https:// (o servidor embutido
+// de testes e a linha de comando ficam de fora). Câmera e microfone também exigem HTTPS.
+if (PHP_SAPI !== 'cli' && PHP_SAPI !== 'cli-server' && seguranca_opcao('forcar_https')
+    && stripos((string)($config['app']['base_url'] ?? ''), 'https://') === 0) {
+    if (!requisicao_https()) {
+        $metodo = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+        $host = (string)($_SERVER['HTTP_HOST'] ?? (parse_url((string)$config['app']['base_url'], PHP_URL_HOST) ?: ''));
+        if (in_array($metodo, ['GET', 'HEAD'], true) && $host !== '') {
+            header('Location: https://' . $host . ($_SERVER['REQUEST_URI'] ?? '/'), true, 301);
+            exit;
+        }
+        http_response_code(403);
+        header('Content-Type: text/plain; charset=utf-8');
+        exit('Use HTTPS para acessar este servidor.');
+    }
+    if (!headers_sent()) {
+        header('Strict-Transport-Security: max-age=31536000');
+    }
+}
+
+if (!$isApiRequest && session_status() !== PHP_SESSION_ACTIVE) {
+    session_name($config['app']['session_name'] ?? 'MAURINSOFTSESSID');
+    $isHttps = requisicao_https();
 
     session_set_cookie_params([
         'lifetime' => 0,
@@ -1125,4 +1170,20 @@ function render_unified_nav(array $user, string $activePage = ''): void {
         }
       </script>
     <?php
+}
+
+/** Arquivo de cache de autenticação do Relay HTTP para uma chave de participante. */
+function token_cache_file(string $token): string {
+    return __DIR__ . '/../storage/tokens/' . md5($token) . '.json';
+}
+
+/** Apaga o cache de autenticação (usado ao expulsar ou banir um participante). */
+function token_cache_forget(string $token): void {
+    if ($token === '') {
+        return;
+    }
+    $f = token_cache_file($token);
+    if (is_file($f)) {
+        @unlink($f);
+    }
 }

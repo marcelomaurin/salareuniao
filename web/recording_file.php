@@ -30,12 +30,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     $action = (string)($_POST['action'] ?? '');
     if ($action === 'delete') {
-        foreach ([(string)$rec['file_name'], (string)$rec['source_name']] as $f) {
-            if ($f !== '' && is_file($dir . '/' . basename($f))) {
-                @unlink($dir . '/' . basename($f));
-            }
-        }
-        $pdo->prepare('DELETE FROM room_recordings WHERE id = ?')->execute([$id]);
+        recordings_delete($pdo, $rec);
         audit_log('room.recording_delete', 'room', $roomId, ['recording_id' => $id]);
     } elseif ($action === 'convert') {
         if ($rec['status'] === 'recording') {
@@ -68,10 +63,11 @@ while (ob_get_level() > 0) {
     @ob_end_clean();
 }
 
-$size = (int)filesize($path);
+$encrypted = recordings_is_encrypted_name((string)$rec['file_name']);
+$size = $encrypted ? recordings_plain_size($path) : (int)filesize($path);
 $start = 0;
 $end = $size - 1;
-$name = basename((string)$rec['file_name']);
+$name = recordings_public_name(basename((string)$rec['file_name']));
 
 header('Content-Type: video/mp4');
 header('Accept-Ranges: bytes');
@@ -99,6 +95,17 @@ if (isset($_SERVER['HTTP_RANGE']) && preg_match('/bytes=(\d*)-(\d*)/', (string)$
 
 $length = $end - $start + 1;
 header('Content-Length: ' . $length);
+
+if ($encrypted) {
+    // Decifra só os blocos do trecho pedido (o player pede trechos ao avançar/retroceder).
+    if (!empty($_GET['download']) && $start === 0) {
+        audit_log('room.recording_download', 'room', $roomId, ['recording_id' => $id]);
+    }
+    if (!recordings_stream_encrypted($path, $start, $end)) {
+        error_log('recording_file: falha ao decifrar gravação #' . $id);
+    }
+    exit;
+}
 
 $fh = fopen($path, 'rb');
 fseek($fh, $start);

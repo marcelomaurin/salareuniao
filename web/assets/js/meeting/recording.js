@@ -5,6 +5,9 @@
  * os áudios (microfone local + participantes) e grava com MediaRecorder.
  * Os pedaços são enviados em sequência para api/recording.php; ao parar, o
  * servidor gera o MP4 final que aparece no Histórico da sala.
+ *
+ * Antes de gravar, cada participante presente precisa autorizar (pedido mostrado
+ * na tela de todos). Quem entra durante a gravação também recebe o pedido.
  */
 (function (window) {
   'use strict';
@@ -318,6 +321,125 @@
     updateUi();
   }
 
+  /* ---------- Consentimento ---------- */
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  /**
+   * Pede autorização a todos os presentes e espera as respostas (até 2 minutos).
+   * Devolve true quando todos aceitaram; recId fica com o id do pedido.
+   */
+  async function askConsent() {
+    const r = await fetch(url('consent_request'), { method: 'POST' });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'consent_request_failed');
+    recId = j.id;
+    let sum = j.summary || { pending: 0, declined: 0 };
+    const limit = Date.now() + 120000;
+    while (sum.pending > 0 && sum.declined === 0 && Date.now() < limit) {
+      notify('Aguardando autorização para gravar: ' + sum.pending + ' participante(s) ainda não respondeu(ram).');
+      await sleep(2000);
+      const s = await (await fetch(url('consent_status'))).json();
+      if (!s.ok) throw new Error(s.error || 'consent_status_failed');
+      sum = s.summary;
+      if (sum.declined > 0) {
+        const quem = (s.consents || []).filter(c => c.decision === 'declined').map(c => c.display_name).join(', ');
+        await fetch(url('consent_cancel'), { method: 'POST' }).catch(() => {});
+        notify('Gravação cancelada: ' + (quem || 'um participante') + ' não autorizou.');
+        recId = 0;
+        return false;
+      }
+    }
+    if (sum.pending > 0 || sum.declined > 0) {
+      await fetch(url('consent_cancel'), { method: 'POST' }).catch(() => {});
+      notify(sum.declined > 0 ? 'Gravação cancelada: um participante não autorizou.'
+        : 'Gravação cancelada: nem todos responderam ao pedido de autorização.');
+      recId = 0;
+      return false;
+    }
+    return true;
+  }
+
+  /** Lado do participante: mostra o pedido de autorização e envia a resposta. */
+  let consentBox = null;
+  let consentShownFor = 0;
+  function showConsent(info) {
+    if (consentShownFor === info.id && consentBox && consentBox.style.display !== 'none') return;
+    consentShownFor = info.id;
+    if (!consentBox) {
+      consentBox = document.createElement('div');
+      consentBox.id = 'recConsent';
+      consentBox.setAttribute('role', 'dialog');
+      consentBox.setAttribute('aria-modal', 'true');
+      consentBox.style.cssText = 'position:fixed;inset:0;z-index:10060;display:flex;align-items:center;justify-content:center;' +
+        'background:rgba(0,0,0,.6);font:500 15px sans-serif;';
+      document.body.appendChild(consentBox);
+    }
+    const quem = info.requested_by ? ' (' + info.requested_by + ')' : '';
+    consentBox.innerHTML = '';
+    const card = document.createElement('div');
+    card.style.cssText = 'background:#111827;color:#f1f5f9;border:1px solid rgba(255,255,255,.15);border-radius:12px;' +
+      'padding:20px 22px;max-width:440px;width:calc(100vw - 32px);box-shadow:0 12px 40px rgba(0,0,0,.6);';
+    const p = document.createElement('p');
+    p.style.margin = '0 0 16px';
+    p.textContent = info.recording
+      ? 'Esta reunião está sendo gravada' + quem + '. Você autoriza que sua imagem e sua voz façam parte da gravação?'
+      : 'O responsável pela sala' + quem + ' quer gravar esta reunião. Você autoriza que sua imagem e sua voz sejam gravadas?';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;';
+    const mk = (txt, decision, bg) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = txt;
+      b.style.cssText = 'border:0;border-radius:8px;padding:9px 16px;font:600 14px sans-serif;cursor:pointer;color:#fff;background:' + bg;
+      b.addEventListener('click', () => answerConsent(info, decision));
+      return b;
+    };
+    row.appendChild(mk('Não autorizo', 'declined', '#7f1d1d'));
+    row.appendChild(mk('Autorizo', 'accepted', '#166534'));
+    card.appendChild(p);
+    card.appendChild(row);
+    consentBox.appendChild(card);
+    consentBox.style.display = 'flex';
+  }
+
+  function hideConsent() {
+    if (consentBox) consentBox.style.display = 'none';
+  }
+
+  async function answerConsent(info, decision) {
+    hideConsent();
+    try {
+      const body = new URLSearchParams({ decision });
+      const r = await fetch(API + '?action=consent_answer&token=' + encodeURIComponent(cfg.TOKEN || '') + '&id=' + info.id,
+        { method: 'POST', body });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || 'erro');
+      if (decision === 'declined' && info.recording) {
+        notify('Você não autorizou, mas a reunião já está sendo gravada. Se não quiser aparecer, saia da sala ou peça ao responsável para parar a gravação.');
+      } else {
+        notify(decision === 'accepted' ? 'Você autorizou a gravação.' : 'Você não autorizou a gravação.');
+      }
+    } catch (e) {
+      consentShownFor = 0; // tenta mostrar de novo na próxima consulta
+      notify('Não foi possível enviar sua resposta sobre a gravação.');
+    }
+  }
+
+  async function pollConsent() {
+    if (state !== 'idle' || document.hidden) return;
+    try {
+      const r = await fetch(API + '?action=consent_pending&token=' + encodeURIComponent(cfg.TOKEN || ''));
+      const j = await r.json();
+      if (j.ok && j.pending) showConsent(j);
+      else if (j.ok) hideConsent();
+    } catch (e) {}
+  }
+  if (cfg.TOKEN) {
+    setInterval(pollConsent, 4000);
+    setTimeout(pollConsent, 1500);
+  }
+
   /* ---------- Início / fim ---------- */
 
   async function start() {
@@ -329,6 +451,10 @@
     updateUi();
 
     try {
+      if (cfg.RECORDING_CONSENT !== false) {
+        const autorizado = await askConsent();
+        if (!autorizado) { state = 'idle'; updateUi(); return; }
+      }
       const body = new URLSearchParams({ mime });
       const r = await fetch(url('start'), { method: 'POST', body });
       const j = await r.json();
@@ -371,6 +497,10 @@
       notify('Gravação iniciada.');
       chat('🔴 Esta reunião está sendo gravada.');
     } catch (e) {
+      if (recId && state === 'starting') {
+        fetch(url('consent_cancel'), { method: 'POST' }).catch(() => {});
+      }
+      recId = 0;
       cleanup();
       state = 'idle';
       updateUi();

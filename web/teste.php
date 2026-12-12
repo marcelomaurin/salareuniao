@@ -1,6 +1,18 @@
 <?php
 declare(strict_types=1);
 
+// Página de verificação da instalação. Mostra detalhes do servidor, então só fica aberta
+// enquanto não existe config.php (primeira instalação). Depois disso exige administrador,
+// a não ser que config.php libere: 'seguranca' => ['liberar_pagina_teste' => true].
+if (is_file(__DIR__ . '/config.php')) {
+    $cfgTeste = require __DIR__ . '/config.php';
+    $liberada = is_array($cfgTeste) && !empty($cfgTeste['seguranca']['liberar_pagina_teste']);
+    if (!$liberada) {
+        require __DIR__ . '/lib/bootstrap.php';
+        require_admin();
+    }
+}
+
 header('Content-Type: text/html; charset=utf-8');
 
 $results = [];

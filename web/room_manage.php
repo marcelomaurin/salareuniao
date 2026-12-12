@@ -639,7 +639,7 @@ $availableUsers = $stUsers ? $stUsers->fetchAll() : [];
             <label class="sr-label" for="edit_visibility">Quem pode entrar</label>
             <select id="edit_visibility" name="visibility" class="sr-input">
               <option value="private" <?=room_is_public($room)?'':'selected'?>>🔒 Privada: usuários veem a sala, mas só entram por convite</option>
-              <option value="public" <?=room_is_public($room)?'selected':''?>>🌐 Pública: qualquer pessoa com o link entra direto</option>
+<?php if (room_public_allowed()): ?>              <option value="public" <?=room_is_public($room)?'selected':''?>>🌐 Pública: qualquer pessoa com o link entra direto</option><?php endif; ?>
             </select>
           </div>
 

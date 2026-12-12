@@ -125,7 +125,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <div class="sr-form-group">
           <label class="sr-label">Quem pode entrar</label>
           <label style="display: flex; gap: 8px; align-items: flex-start; margin-bottom: 6px; cursor: pointer;"><input type="radio" name="visibility" value="private" checked style="margin-top: 4px;"> <span><strong>🔒 Privada</strong>: usuários do site veem a sala, mas só entram por convite</span></label>
-          <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer;"><input type="radio" name="visibility" value="public" style="margin-top: 4px;"> <span><strong>🌐 Pública</strong>: qualquer pessoa com o link entra direto, sem sala de espera</span></label>
+<?php if (room_public_allowed()): ?>          <label style="display: flex; gap: 8px; align-items: flex-start; cursor: pointer;"><input type="radio" name="visibility" value="public" style="margin-top: 4px;"> <span><strong>🌐 Pública</strong>: qualquer pessoa com o link entra direto, sem sala de espera</span></label><?php endif; ?>
         </div>
 
         <div class="sr-form-group">

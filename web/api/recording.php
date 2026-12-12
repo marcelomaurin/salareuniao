@@ -8,6 +8,14 @@ declare(strict_types=1);
  *   POST api/recording.php?action=chunk&token=...&id=N&seq=K   body: bytes do pedaço (raw)
  *   POST api/recording.php?action=stop&token=...&id=N&duration=S
  *   GET  api/recording.php?action=status&token=...&id=N
+ *
+ * Consentimento (config 'seguranca' => ['exigir_consentimento_gravacao' => true], o padrão):
+ *   POST action=consent_request   (admin) pede autorização a quem está na sala; devolve id
+ *   GET  action=consent_status&id=N (admin) respostas de cada participante
+ *   POST action=consent_cancel&id=N (admin) desiste do pedido
+ *   POST action=start&id=N        (admin) só grava se todos os presentes aceitaram
+ *   GET  action=consent_pending   (participante) há pedido aguardando minha resposta?
+ *   POST action=consent_answer&id=N  body: decision=accepted|declined  (participante)
  */
 
 require __DIR__ . '/../lib/bootstrap.php';
@@ -33,12 +41,100 @@ $me = $st->fetch();
 if (!$me || empty($me['participant_key'])) {
     rec_out(['ok' => false, 'error' => 'forbidden'], 403);
 }
+$roomId = (int)$me['room_id'];
+$myKey = (string)$me['participant_key'];
+$myName = trim((string)($me['display_name'] ?: $me['email']));
+recordings_ensure_table($pdo);
+
+/* ---------- Ações de qualquer participante aprovado (consentimento) ---------- */
+
+if ($action === 'consent_pending') {
+    // Pedido em aberto, ou gravação já em andamento para quem entrou depois.
+    $st = $pdo->prepare("SELECT id, status, display_name FROM room_recordings
+                         WHERE room_id = ? AND status IN ('awaiting_consent', 'recording') ORDER BY id DESC LIMIT 1");
+    $st->execute([$roomId]);
+    $rec = $st->fetch();
+    if (!$rec) {
+        rec_out(['ok' => true, 'pending' => false]);
+    }
+    recordings_consent_add($pdo, (int)$rec['id'], $roomId, $myKey, $myName);
+    $st = $pdo->prepare('SELECT decision FROM room_recording_consents WHERE recording_id = ? AND participant_key = ? LIMIT 1');
+    $st->execute([(int)$rec['id'], $myKey]);
+    $decision = (string)$st->fetchColumn();
+    rec_out(['ok' => true, 'pending' => $decision === 'pending', 'id' => (int)$rec['id'],
+             'recording' => $rec['status'] === 'recording', 'decision' => $decision,
+             'requested_by' => (string)$rec['display_name']]);
+}
+
+if ($action === 'consent_answer') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+        rec_out(['ok' => false, 'error' => 'method_not_allowed'], 405);
+    }
+    $id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
+    $decision = (string)($_POST['decision'] ?? '');
+    if (!in_array($decision, ['accepted', 'declined'], true)) {
+        rec_out(['ok' => false, 'error' => 'invalid_decision'], 400);
+    }
+    $rec = $id > 0 ? recordings_get($pdo, $id) : null;
+    if (!$rec || (int)$rec['room_id'] !== $roomId) {
+        rec_out(['ok' => false, 'error' => 'recording_not_found'], 404);
+    }
+    recordings_consent_add($pdo, $id, $roomId, $myKey, $myName);
+    $pdo->prepare("UPDATE room_recording_consents SET decision = ?, decided_at = CURRENT_TIMESTAMP, ip_address = ?, user_agent = ?
+                   WHERE recording_id = ? AND participant_key = ? AND decision = 'pending'")
+        ->execute([$decision, client_ip(), substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 255), $id, $myKey]);
+    audit_log('room.recording_consent', 'room', $roomId, ['recording_id' => $id, 'participant_key' => $myKey,
+              'display_name' => $myName, 'decision' => $decision]);
+    rec_out(['ok' => true, 'decision' => $decision]);
+}
+
+/* ---------- Ações do administrador da sala ---------- */
+
 if (!is_token_room_admin($pdo, $token)) {
     rec_out(['ok' => false, 'error' => 'only_room_admin'], 403);
 }
 
-$roomId = (int)$me['room_id'];
-recordings_ensure_table($pdo);
+if ($action === 'consent_request') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+        rec_out(['ok' => false, 'error' => 'method_not_allowed'], 405);
+    }
+    if ($me['room_status'] !== 'open') {
+        rec_out(['ok' => false, 'error' => 'room_closed'], 409);
+    }
+    $ins = $pdo->prepare("INSERT INTO room_recordings (room_id, participant_key, display_name, status, source_mime, source_name, started_at)
+                          VALUES (?, ?, ?, 'awaiting_consent', '', '', NOW())");
+    $ins->execute([$roomId, $myKey, $myName]);
+    $id = db_is_pgsql($pdo) ? (int)$pdo->lastInsertId('room_recordings_id_seq') : (int)$pdo->lastInsertId();
+
+    // Quem pede a gravação já concorda; os demais presentes (último sinal há menos de 1 minuto) são consultados.
+    recordings_consent_add($pdo, $id, $roomId, $myKey, $myName, 'accepted');
+    $recent = db_ago_expr($pdo, 1, 'MINUTE');
+    $st = $pdo->prepare("SELECT participant_key, display_name FROM room_presence WHERE room_id = ? AND last_seen_at >= $recent");
+    $st->execute([$roomId]);
+    foreach ($st->fetchAll() as $p) {
+        if ((string)$p['participant_key'] !== $myKey) {
+            recordings_consent_add($pdo, $id, $roomId, (string)$p['participant_key'], (string)$p['display_name']);
+        }
+    }
+    audit_log('room.recording_consent_request', 'room', $roomId, ['recording_id' => $id]);
+    $list = recordings_consent_list($pdo, $id);
+    rec_out(['ok' => true, 'id' => $id, 'consents' => $list, 'summary' => recordings_consent_summary($list)]);
+}
+
+if ($action === 'consent_status' || $action === 'consent_cancel') {
+    $id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
+    $rec = $id > 0 ? recordings_get($pdo, $id) : null;
+    if (!$rec || (int)$rec['room_id'] !== $roomId) {
+        rec_out(['ok' => false, 'error' => 'recording_not_found'], 404);
+    }
+    if ($action === 'consent_cancel' && $rec['status'] === 'awaiting_consent') {
+        $pdo->prepare("UPDATE room_recordings SET status = 'cancelled', ended_at = NOW() WHERE id = ?")->execute([$id]);
+        audit_log('room.recording_consent_cancel', 'room', $roomId, ['recording_id' => $id]);
+        $rec['status'] = 'cancelled';
+    }
+    $list = recordings_consent_list($pdo, $id);
+    rec_out(['ok' => true, 'id' => $id, 'status' => $rec['status'], 'consents' => $list, 'summary' => recordings_consent_summary($list)]);
+}
 
 /** Gravação desta sala, aberta por este participante. */
 function rec_load(PDO $pdo, int $roomId): array
@@ -60,12 +156,28 @@ if ($action === 'start') {
     }
     $mime = substr(preg_replace('/[^a-zA-Z0-9\/;=,.\-]/', '', (string)($_POST['mime'] ?? '')), 0, 100);
     $isMp4 = stripos($mime, 'mp4') !== false;
-    $displayName = trim((string)($me['display_name'] ?: $me['email']));
+    $displayName = $myName;
 
-    $ins = $pdo->prepare("INSERT INTO room_recordings (room_id, participant_key, display_name, status, source_mime, source_name, started_at, last_chunk_at)
-                          VALUES (?, ?, ?, 'recording', ?, '', NOW(), NOW())");
-    $ins->execute([$roomId, $me['participant_key'], $displayName, $mime]);
-    $id = db_is_pgsql($pdo) ? (int)$pdo->lastInsertId('room_recordings_id_seq') : (int)$pdo->lastInsertId();
+    $consentId = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
+    if (recordings_consent_required() || $consentId > 0) {
+        // Só grava a partir de um pedido de autorização em que todos os consultados aceitaram.
+        $req = $consentId > 0 ? recordings_get($pdo, $consentId) : null;
+        if (!$req || (int)$req['room_id'] !== $roomId || $req['status'] !== 'awaiting_consent') {
+            rec_out(['ok' => false, 'error' => 'consent_required'], 409);
+        }
+        $sum = recordings_consent_summary(recordings_consent_list($pdo, $consentId));
+        if ($sum['declined'] > 0 || $sum['pending'] > 0) {
+            rec_out(['ok' => false, 'error' => $sum['declined'] > 0 ? 'consent_declined' : 'consent_pending', 'summary' => $sum], 409);
+        }
+        $id = $consentId;
+        $pdo->prepare("UPDATE room_recordings SET status = 'recording', source_mime = ?, started_at = NOW(), last_chunk_at = NOW() WHERE id = ?")
+            ->execute([$mime, $id]);
+    } else {
+        $ins = $pdo->prepare("INSERT INTO room_recordings (room_id, participant_key, display_name, status, source_mime, source_name, started_at, last_chunk_at)
+                              VALUES (?, ?, ?, 'recording', ?, '', NOW(), NOW())");
+        $ins->execute([$roomId, $me['participant_key'], $displayName, $mime]);
+        $id = db_is_pgsql($pdo) ? (int)$pdo->lastInsertId('room_recordings_id_seq') : (int)$pdo->lastInsertId();
+    }
 
     $sourceName = 'rec_' . $id . '_' . bin2hex(random_bytes(6)) . ($isMp4 ? '.mp4.part' : '.webm.part');
     $pdo->prepare('UPDATE room_recordings SET source_name = ? WHERE id = ?')->execute([$sourceName, $id]);

@@ -58,7 +58,10 @@ $recStatusLabel = [
     'pending'    => 'Aguardando ffmpeg',
     'ready'      => 'MP4 pronto',
     'failed'     => 'Falhou',
+    'awaiting_consent' => 'Aguardando autorização',
+    'cancelled'  => 'Cancelada',
 ];
+$recDecisionLabel = ['accepted' => '✅ autorizou', 'declined' => '⛔ recusou', 'pending' => '⏳ sem resposta'];
 
 function duration_text(int $seconds): string {
     $h = intdiv($seconds, 3600);
@@ -231,6 +234,15 @@ function duration_text(int $seconds): string {
                   <span class="sr-badge sr-badge-open" style="font-size: 9px;"><?=e($recStatusLabel[$rec['status']] ?? (string)$rec['status'])?></span>
                   <?php if (!empty($rec['error_message'])): ?>
                     <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px; max-width: 320px;"><?=e((string)$rec['error_message'])?></div>
+                  <?php endif; ?>
+                  <?php $recConsents = recordings_consent_list($pdo, $rid); ?>
+                  <?php if (!empty($recConsents)): ?>
+                    <details style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px; max-width: 320px;">
+                      <summary>Autorizações (<?=count($recConsents)?>)</summary>
+                      <?php foreach ($recConsents as $c): ?>
+                        <div><?=e((string)$c['display_name'])?>: <?=e($recDecisionLabel[$c['decision']] ?? (string)$c['decision'])?><?php if (!empty($c['decided_at'])): ?> em <?=e(date('d/m/Y H:i:s', strtotime((string)$c['decided_at'])))?><?php endif; ?></div>
+                      <?php endforeach; ?>
+                    </details>
                   <?php endif; ?>
                 </td>
                 <td style="white-space: nowrap;">

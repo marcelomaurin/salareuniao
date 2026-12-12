@@ -31,14 +31,21 @@ function room_ensure_schema(PDO $pdo): void
     }
 }
 
+/** Salas públicas só existem se config.php liberar ('seguranca' => ['permitir_salas_publicas' => true]). */
+function room_public_allowed(): bool
+{
+    return function_exists('seguranca_opcao') ? (bool)seguranca_opcao('permitir_salas_publicas') : false;
+}
+
 function room_visibility_normalize(?string $v): string
 {
-    return $v === 'public' ? 'public' : 'private';
+    return ($v === 'public' && room_public_allowed()) ? 'public' : 'private';
 }
 
 function room_is_public(array $room): bool
 {
-    return ($room['visibility'] ?? 'private') === 'public';
+    // Sem a liberação, salas marcadas como públicas antes continuam passando pela sala de espera.
+    return room_public_allowed() && ($room['visibility'] ?? 'private') === 'public';
 }
 
 /** Expressão SQL com a diferença em segundos entre dois timestamps (to - from). */
