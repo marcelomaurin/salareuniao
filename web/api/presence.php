@@ -110,6 +110,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$rowExisting) {
             $att = $pdo->prepare('INSERT INTO room_attendance(room_id, participant_key, display_name, joined_at) VALUES (?, ?, ?, NOW())');
             $att->execute([$roomId, $key, $name]);
+            portal_room_flow_hook($pdo, $roomId, 'participant_joined', ['participante' => (string)$name]);
             
             // Modelo de condução/transmissão única:
             // Apenas Administrador ou apresentador ativo entra com vídeo/áudio concedido

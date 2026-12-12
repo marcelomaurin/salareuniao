@@ -105,6 +105,9 @@ function room_close(PDO $pdo, int $roomId, string $hostKey, bool $cancel = false
         $pdo->prepare('DELETE FROM room_presence WHERE room_id = ?')->execute([$roomId]);
         room_signal_leave($pdo, $roomId, $hostKey, null, ['roomEnded' => true, 'cancelled' => $cancel ? 1 : 0]);
         if ($own) $pdo->commit();
+        if (!$cancel && !$pdo->inTransaction()) {
+            portal_room_flow_hook($pdo, $roomId, 'room_closed');
+        }
     } catch (Throwable $e) {
         if ($own && $pdo->inTransaction()) $pdo->rollBack();
         throw $e;

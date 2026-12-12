@@ -18,6 +18,7 @@ const PORTAL_TASK_PRIORITIES = [
     'alta'  => 'Alta',
 ];
 
+// Lista plana dos gatilhos (os grupos estão em PORTAL_FLOW_TRIGGERS, lib/portal_flows.php)
 const PORTAL_WORKFLOW_TRIGGERS = [
     'manual'            => 'Execução manual',
     'list_item_created' => 'Item adicionado em Lista',
@@ -340,113 +341,13 @@ function portal_render_template(string $tpl, array $vars): string {
     return $tpl;
 }
 
+/** Compatível com o código antigo: executa o fluxo na hora pelo motor novo (lib/portal_flows.php). */
 function portal_execute_workflow(PDO $pdo, array $config, array $portal, array $user, array $wf, array $context = []): array {
-    $pid = (int)$portal['id'];
-    $cfg = json_decode((string)$wf['action_config_json'], true);
-    if (!is_array($cfg)) $cfg = [];
-
-    $vars = [
-        'portal'  => (string)$portal['name'],
-        'usuario' => (string)($user['name'] ?? 'Sistema'),
-        'lista'   => (string)($context['lista'] ?? ''),
-        'item'    => (string)($context['item'] ?? ''),
-        'tarefa'  => (string)($context['tarefa'] ?? ''),
-    ];
-
-    $subject = portal_render_template((string)($cfg['subject'] ?? ('[' . $portal['name'] . '] ' . $wf['name'])), $vars);
-    $bodyText = portal_render_template((string)($cfg['body'] ?? ('Workflow "' . $wf['name'] . '" executado por ' . $vars['usuario'] . '.')), $vars);
-
-    $status = 'ok';
-    $summary = '';
-
-    try {
-        switch ((string)$wf['action_type']) {
-            case 'send_email_group':
-                require_once __DIR__ . '/mailer.php';
-                $st = $pdo->prepare('SELECT DISTINCT u.email, u.name FROM portal_members m JOIN users u ON u.id = m.user_id WHERE m.portal_id = ? AND u.active = 1');
-                $st->execute([$pid]);
-                $recipients = $st->fetchAll();
-                $sent = 0;
-                $html = mail_layout($subject, '<p>' . nl2br(html_escape($bodyText)) . '</p>', 'Portal: ' . (string)$portal['name']);
-                foreach ($recipients as $r) {
-                    $email = trim((string)($r['email'] ?? ''));
-                    if ($email !== '' && send_app_mail($config, $email, $subject, $html)) {
-                        $sent++;
-                    }
-                }
-                $summary = "E-mail enviado para {$sent}/" . count($recipients) . " membro(s).";
-                break;
-
-            case 'send_email_custom':
-                require_once __DIR__ . '/mailer.php';
-                $rawEmails = preg_split('/[,;\s]+/', (string)($cfg['to'] ?? '')) ?: [];
-                $sent = 0;
-                $total = 0;
-                $html = mail_layout($subject, '<p>' . nl2br(html_escape($bodyText)) . '</p>', 'Portal: ' . (string)$portal['name']);
-                foreach ($rawEmails as $email) {
-                    $email = trim($email);
-                    if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) continue;
-                    $total++;
-                    if (send_app_mail($config, $email, $subject, $html)) {
-                        $sent++;
-                    }
-                }
-                $summary = "E-mail enviado para {$sent}/{$total} destinatário(s).";
-                break;
-
-            case 'create_task':
-                $title = mb_substr(trim($subject) ?: (string)$wf['name'], 0, 200);
-                $pdo->prepare('INSERT INTO portal_tasks (portal_id, title, description, priority, status, created_by) VALUES (?, ?, ?, ?, ?, ?)')
-                    ->execute([$pid, $title, $bodyText, 'media', 'pendente', (int)$user['id']]);
-                $summary = "Tarefa criada: {$title}";
-                break;
-
-            case 'post_chat':
-                $stCh = $pdo->prepare('SELECT id, name FROM portal_channels WHERE portal_id = ? ORDER BY id ASC LIMIT 1');
-                $stCh->execute([$pid]);
-                $ch = $stCh->fetch();
-                if (!$ch) {
-                    $status = 'error';
-                    $summary = 'Nenhum canal de conversa encontrado no portal.';
-                } else {
-                    $msg = mb_substr($subject . ': ' . $bodyText, 0, 2000);
-                    $pdo->prepare('INSERT INTO portal_messages (channel_id, user_id, display_name, message) VALUES (?, ?, ?, ?)')
-                        ->execute([(int)$ch['id'], (int)$user['id'], '⚡ ' . $wf['name'], $msg]);
-                    $summary = 'Mensagem publicada em #' . $ch['name'];
-                }
-                break;
-
-            default:
-                $status = 'error';
-                $summary = 'Ação desconhecida.';
-        }
-    } catch (Throwable $e) {
-        $status = 'error';
-        $summary = mb_substr($e->getMessage(), 0, 480);
-    }
-
-    $pdo->prepare('UPDATE portal_workflows SET last_run_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([(int)$wf['id']]);
-    $pdo->prepare('INSERT INTO portal_workflow_logs (workflow_id, status, summary, executed_by) VALUES (?, ?, ?, ?)')
-        ->execute([(int)$wf['id'], $status, mb_substr($summary, 0, 500), (int)$user['id']]);
-
-    return ['status' => $status, 'summary' => $summary];
+    return portal_flow_run_now($pdo, $portal, $user, $wf, $context);
 }
-
+/** Compatível com o código antigo: põe na fila os fluxos com este gatilho. */
 function portal_trigger_workflows(PDO $pdo, array $config, array $portal, array $user, string $trigger, array $context = []): int {
-    $pid = (int)$portal['id'];
-    $listId = (int)($context['list_id'] ?? 0);
-    $st = $pdo->prepare('SELECT * FROM portal_workflows WHERE portal_id = ? AND active = 1 AND trigger_type = ? ORDER BY id ASC');
-    $st->execute([$pid, $trigger]);
-    $count = 0;
-    foreach ($st->fetchAll() as $wf) {
-        $wfListId = (int)($wf['trigger_list_id'] ?? 0);
-        if ($wfListId > 0 && $listId > 0 && $wfListId !== $listId) {
-            continue;
-        }
-        portal_execute_workflow($pdo, $config, $portal, $user, $wf, $context);
-        $count++;
-    }
-    return $count;
+    return portal_flow_event($pdo, $portal, $user, $trigger, $context);
 }
 
 /**
@@ -483,3 +384,5 @@ function portal_attach_files_to_task(PDO $pdo, int $pid, int $taskId, array $use
     }
     return $attached;
 }
+
+require_once __DIR__ . '/portal_flows.php';

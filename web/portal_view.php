@@ -15,6 +15,7 @@ header('Cache-Control: no-store');
 $user = require_login();
 portal_ensure_schema($pdo);
 portal_versions_ensure_schema($pdo);
+portal_flows_ensure_schema($pdo);
 
 $portal = portal_find($pdo, (string)($_GET['site'] ?? $_POST['site'] ?? ''));
 if (!$portal) {
@@ -231,12 +232,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             if ((int)$f['size'] > portal_max_upload_bytes()) throw new RuntimeException('"' . $f['name'] . '" excede o tamanho máximo permitido.');
                             $no = portal_versions_replace($pdo, $pid, $same, (string)$f['tmp_name'], true, (int)$user['id'], null);
                             audit_log('portal.doc_new_version', 'portal', $pid, ['document_id' => (int)$same['id'], 'name' => $same['original_name'], 'version' => $no]);
+                            if ($evDoc = $getDoc((int)$same['id'])) portal_flow_event($pdo, $portal, $user, 'document_updated', portal_flow_doc_context($pdo, $portal, $evDoc));
                             $verCount++;
                             continue;
                         }
                         [$stored, $mime, $size] = portal_store_document($pdo, (int)$lib['id'], $f);
                         $ins->execute([$lib['id'], $folderId, $cleanName, $stored, $size, $mime, $user['id']]);
                         $okCount++;
+                        if ($evDoc = $getDoc(portal_last_id($pdo, 'portal_documents'))) portal_flow_event($pdo, $portal, $user, 'document_created', portal_flow_doc_context($pdo, $portal, $evDoc));
                     } catch (RuntimeException $ex) {
                         $errors[] = $ex->getMessage();
                     }
@@ -261,6 +264,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     portal_redirect($verBack, '', $ex->getMessage());
                 }
                 audit_log('portal.doc_new_version', 'portal', $pid, ['document_id' => (int)$d['id'], 'name' => $d['original_name'], 'version' => $no]);
+                if ($evDoc = $getDoc((int)$d['id'])) portal_flow_event($pdo, $portal, $user, 'document_updated', portal_flow_doc_context($pdo, $portal, $evDoc));
                 portal_redirect($verBack, 'Versão ' . $no . ' enviada. A anterior ficou no histórico.');
 
             case 'restore_version':
@@ -282,6 +286,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     portal_redirect($verBack, '', $ex->getMessage());
                 }
                 audit_log('portal.doc_version_restore', 'portal', $pid, ['document_id' => (int)$d['id'], 'name' => $d['original_name'], 'from_version' => $verNo, 'version' => $no]);
+                if ($evDoc = $getDoc((int)$d['id'])) portal_flow_event($pdo, $portal, $user, 'document_updated', portal_flow_doc_context($pdo, $portal, $evDoc));
                 portal_redirect($verBack, 'Versão ' . $verNo . ' restaurada como versão ' . $no . '.');
 
             case 'rename_doc':
@@ -307,13 +312,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!portal_acl_can_edit_doc($acl, $d) || !portal_acl_can_edit($acl, (int)$d['library_id'], $dest)) {
                     portal_redirect($back, '', 'Você não tem permissão para mover este documento para esse local.');
                 }
+                $fromCtx = portal_flow_doc_context($pdo, $portal, $d);
                 $pdo->prepare('UPDATE portal_documents SET folder_id = ?, updated_at = NOW() WHERE id = ?')->execute([$dest, $d['id']]);
+                if ($evDoc = $getDoc((int)$d['id'])) portal_flow_event($pdo, $portal, $user, 'document_moved', portal_flow_doc_context($pdo, $portal, $evDoc) + ['de_pasta' => $fromCtx['pasta'] ?: $fromCtx['biblioteca']]);
                 portal_redirect($back, 'Documento movido.');
 
             case 'delete_doc':
                 $d = $getDoc((int)($_POST['target'] ?? 0));
                 if (!$d) portal_redirect($back, '', 'Documento inválido.');
                 if (!portal_acl_can_edit_doc($acl, $d)) portal_redirect($back, '', 'Você não tem permissão para excluir este documento.');
+                // O aviso sai antes de apagar as permissões, para só ir a quem via o documento
+                $delCtx = portal_flow_doc_context($pdo, $portal, $d);
+                $delCtx['link'] = portal_flow_abs_url($url('docs', array_filter(['lib' => (int)$d['library_id'], 'folder' => $docFolderId($d)])));
+                unset($delCtx['link_arquivo']);
+                portal_flow_event($pdo, $portal, $user, 'document_deleted', $delCtx);
                 portal_delete_document($pdo, (int)$d['library_id'], $pid, (string)$d['stored_name']);
                 $pdo->prepare('DELETE FROM portal_documents WHERE id = ?')->execute([$d['id']]);
                 portal_acl_forget($pdo, 'document', [(int)$d['id']]);
@@ -470,6 +482,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->prepare('INSERT INTO portal_rooms (portal_id, room_id, linked_by) VALUES (?, ?, ?)')->execute([$pid, $roomId, $user['id']]);
                 $pdo->commit();
                 audit_log('room.create', 'room', $roomId, ['name' => $name, 'portal' => $portal['slug']]);
+                portal_flow_room_event($pdo, $roomId, 'room_scheduled', [], $user);
                 if ($startNow) portal_redirect('room.php?token=' . rawurlencode($hostToken));
                 portal_redirect($url('rooms'), 'Conferência agendada.');
 
@@ -482,6 +495,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!$room || !is_room_admin($pdo, $user, $roomId, (int)$room['owner_user_id'])) portal_redirect($back, '', 'Você só pode vincular salas que administra.');
                 if (!$isLinkedRoom($roomId)) {
                     $pdo->prepare('INSERT INTO portal_rooms (portal_id, room_id, linked_by) VALUES (?, ?, ?)')->execute([$pid, $roomId, $user['id']]);
+                    portal_flow_room_event($pdo, $roomId, 'room_scheduled', [], $user);
                 }
                 portal_redirect($back, 'Sala vinculada ao site.');
 
@@ -515,6 +529,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->prepare('INSERT INTO portal_members (portal_id, user_id, role) VALUES (?, ?, ?)' . sql_upsert($pdo, ['portal_id', 'user_id'], ['role']))
                     ->execute([$pid, $u['id'], $newRole]);
                 audit_log('portal.member_add', 'portal', $pid, ['user_id' => (int)$u['id'], 'role' => $newRole]);
+                portal_flow_event($pdo, $portal, $user, 'member_added', ['membro' => (string)$u['name'], 'membro_email' => $email, 'membro_id' => (int)$u['id'], 'papel' => PORTAL_ROLES[$newRole]]);
                 portal_redirect($back, $u['name'] . ' agora é ' . mb_strtolower(PORTAL_ROLES[$newRole]) . ' do site.');
 
             case 'set_role':
@@ -682,11 +697,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $pdo->prepare('INSERT INTO portal_list_items (list_id, data_json, created_by) VALUES (?, ?, ?)')
                     ->execute([$lst['id'], json_encode($row, JSON_UNESCAPED_UNICODE), $user['id']]);
-                portal_trigger_workflows($pdo, $config, $portal, $user, 'list_item_created', [
-                    'list_id' => (int)$lst['id'],
-                    'lista'   => (string)$lst['name'],
-                    'item'    => implode(' | ', array_filter($row, static fn($v) => $v !== '')),
-                ]);
+                $newItemId = portal_last_id($pdo, 'portal_list_items');
+                portal_flow_event($pdo, $portal, $user, 'list_item_created', portal_flow_item_context($pdo, $portal, $lst,
+                    ['id' => $newItemId, 'data_json' => json_encode($row, JSON_UNESCAPED_UNICODE), 'created_by' => $user['id']]));
                 portal_redirect($url('lists', ['list' => $lst['id']]), 'Item adicionado.');
 
             case 'update_list_item':
@@ -701,11 +714,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $pdo->prepare('UPDATE portal_list_items SET data_json = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND list_id = ?')
                     ->execute([json_encode($row, JSON_UNESCAPED_UNICODE), $user['id'], $itemId, $lst['id']]);
-                portal_trigger_workflows($pdo, $config, $portal, $user, 'list_item_updated', [
-                    'list_id' => (int)$lst['id'],
-                    'lista'   => (string)$lst['name'],
-                    'item'    => implode(' | ', array_filter($row, static fn($v) => $v !== '')),
-                ]);
+                $stIt = $pdo->prepare('SELECT * FROM portal_list_items WHERE id = ? AND list_id = ?');
+                $stIt->execute([$itemId, $lst['id']]);
+                if ($evItem = $stIt->fetch()) portal_flow_event($pdo, $portal, $user, 'list_item_updated', portal_flow_item_context($pdo, $portal, $lst, $evItem));
                 portal_redirect($url('lists', ['list' => $lst['id']]), 'Item atualizado.');
 
             case 'delete_list_item':
@@ -713,7 +724,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $lst = $getList((int)($_POST['list'] ?? 0));
                 $itemId = (int)($_POST['item_id'] ?? 0);
                 if ($lst && $itemId > 0) {
+                    $stIt = $pdo->prepare('SELECT * FROM portal_list_items WHERE id = ? AND list_id = ?');
+                    $stIt->execute([$itemId, $lst['id']]);
+                    $evItem = $stIt->fetch();
                     $pdo->prepare('DELETE FROM portal_list_items WHERE id = ? AND list_id = ?')->execute([$itemId, $lst['id']]);
+                    if ($evItem) portal_flow_event($pdo, $portal, $user, 'list_item_deleted', portal_flow_item_context($pdo, $portal, $lst, $evItem));
                 }
                 portal_redirect($url('lists', ['list' => $lst['id'] ?? 0]), 'Item removido.');
 
@@ -739,12 +754,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ->execute([$pid, $title, $desc, $assignedTo, $workflowId, $dependsOn, $isPlanned, $priority, 'pendente', $progress, $startDate, $dueDate, $estHours, $estCost, $user['id']]);
                 $newTaskId = portal_last_id($pdo, 'portal_tasks');
                 $attachedCnt = portal_attach_files_to_task($pdo, $pid, $newTaskId, $user, portal_uploaded_files('task_docs'));
-                portal_trigger_workflows($pdo, $config, $portal, $user, 'task_created', ['tarefa' => $title]);
+                $taskCtx = ($evTask = $getTask($newTaskId)) ? portal_flow_task_context($pdo, $portal, $evTask) : ['tarefa' => $title];
+                portal_flow_event($pdo, $portal, $user, 'task_created', $taskCtx);
                 if ($workflowId) {
                     $linkedWf = $getWorkflow($workflowId);
                     if ($linkedWf && (string)$linkedWf['trigger_type'] !== 'task_created') {
-                        portal_execute_workflow($pdo, $config, $portal, $user, $linkedWf, ['tarefa' => $title]);
+                        portal_flow_enqueue($pdo, $pid, (int)$linkedWf['id'], 'workflow', ['ctx' => array_merge(portal_flow_base_context($portal, $user, 'task_created'), $taskCtx)], (int)$user['id']);
                     }
+                }
+                if ($assignedTo && $assignedTo !== (int)$user['id']) {
+                    portal_flow_notify($pdo, $pid, $assignedTo, 'Nova tarefa para você: ' . $title, $dueDate ? 'Prazo: ' . portal_flow_fmt_date($dueDate) : '', portal_flow_abs_url($url('tasks')));
                 }
                 $retTab = in_array((string)($_POST['tab'] ?? ''), ['list', 'day', 'board'], true) ? (string)$_POST['tab'] : 'list';
                 portal_redirect($url('tasks', ['tab' => $retTab]), $attachedCnt > 0 ? "Tarefa criada com {$attachedCnt} documento(s) anexado(s) ao site." : 'Tarefa criada.');
@@ -765,11 +784,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!$t || !array_key_exists($status, PORTAL_TASK_STATUSES)) portal_redirect($back, '', 'Tarefa inválida.');
                 $pdo->prepare('UPDATE portal_tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$status, $t['id']]);
                 if ($status === 'concluida' && $t['status'] !== 'concluida') {
-                    portal_trigger_workflows($pdo, $config, $portal, $user, 'task_completed', ['tarefa' => (string)$t['title']]);
+                    $taskCtx = portal_flow_task_context($pdo, $portal, $getTask((int)$t['id']) ?? $t);
+                    portal_flow_event($pdo, $portal, $user, 'task_completed', $taskCtx);
                     if (!empty($t['workflow_id'])) {
                         $linkedWf = $getWorkflow((int)$t['workflow_id']);
                         if ($linkedWf && (string)$linkedWf['trigger_type'] !== 'task_completed') {
-                            portal_execute_workflow($pdo, $config, $portal, $user, $linkedWf, ['tarefa' => (string)$t['title']]);
+                            portal_flow_enqueue($pdo, $pid, (int)$linkedWf['id'], 'workflow', ['ctx' => array_merge(portal_flow_base_context($portal, $user, 'task_completed'), $taskCtx)], (int)$user['id']);
                         }
                     }
                 }
@@ -811,49 +831,153 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ->execute([$depId, $t['id']]);
                 portal_redirect($url('tasks', ['tab' => 'network']), $depId ? 'Ligação entre tarefas criada.' : 'Ligação removida.');
 
-            /* ----- Workflows ----- */
-            case 'create_workflow':
-                $needEdit();
+            /* ----- Fluxos ----- */
+            case 'save_workflow':
+                $needManage();
+                $wfId = (int)($_POST['workflow_id'] ?? 0) ?: null;
+                if ($wfId && !$getWorkflow($wfId)) portal_redirect($url('workflows'), '', 'Fluxo inválido.');
                 $name = mb_substr(trim((string)($_POST['name'] ?? '')), 0, 160);
                 $trigger = (string)($_POST['trigger_type'] ?? 'manual');
-                $actionType = (string)($_POST['action_type'] ?? 'send_email_group');
-                if ($name === '' || !isset(PORTAL_WORKFLOW_TRIGGERS[$trigger]) || !isset(PORTAL_WORKFLOW_ACTIONS[$actionType])) {
-                    portal_redirect($back, '', 'Dados do workflow inválidos.');
+                if ($name === '' || !portal_flow_valid_trigger($trigger)) portal_redirect($url('workflows', ['edit' => $wfId ?: 'new']), '', 'Informe o nome e o gatilho do fluxo.');
+                $tc = (array)($_POST['tc'] ?? []);
+                $cfg = array_filter([
+                    'lista' => (int)($tc['lista'] ?? 0) ?: null,
+                    'biblioteca' => (int)($tc['biblioteca'] ?? 0) ?: null,
+                    'pasta' => (int)($tc['pasta'] ?? 0) ?: null,
+                    'coluna' => mb_substr(trim((string)($tc['coluna'] ?? '')), 0, 80) ?: null,
+                    'dias' => isset($tc['dias']) && $tc['dias'] !== '' ? (int)$tc['dias'] : null,
+                    'hora' => preg_match('/^\d{1,2}:\d{2}$/', (string)($tc['hora'] ?? '')) ? (string)$tc['hora'] : null,
+                    'frequencia' => in_array($tc['frequencia'] ?? '', ['diario', 'semanal', 'mensal', 'horas'], true) ? $tc['frequencia'] : null,
+                    'dia_semana' => (int)($tc['dia_semana'] ?? 0) ?: null,
+                    'dia_mes' => (int)($tc['dia_mes'] ?? 0) ?: null,
+                    'a_cada_horas' => (int)($tc['a_cada_horas'] ?? 0) ?: null,
+                    'fluxo_origem' => (int)($tc['fluxo_origem'] ?? 0) ?: null,
+                    'resultado' => in_array($tc['resultado'] ?? '', ['aprovado', 'recusado', 'vencido'], true) ? $tc['resultado'] : null,
+                ], static fn($v) => $v !== null);
+                if ($wfId && $trigger === 'webhook') {
+                    $oldCfg = portal_flow_config($getWorkflow($wfId));
+                    if (!empty($oldCfg['chave']) && empty($_POST['nova_chave'])) $cfg['chave'] = $oldCfg['chave'];
                 }
-                $triggerListId = (int)($_POST['trigger_list_id'] ?? 0) ?: null;
-                $cfg = [
-                    'to'      => trim((string)($_POST['email_to'] ?? '')),
-                    'subject' => trim((string)($_POST['subject'] ?? '')),
-                    'body'    => trim((string)($_POST['body'] ?? '')),
-                ];
-                $pdo->prepare('INSERT INTO portal_workflows (portal_id, name, trigger_type, trigger_list_id, action_type, action_config_json, active, created_by) VALUES (?, ?, ?, ?, ?, ?, 1, ?)')
-                    ->execute([$pid, $name, $trigger, $triggerListId, $actionType, json_encode($cfg, JSON_UNESCAPED_UNICODE), $user['id']]);
-                portal_redirect($url('workflows'), 'Workflow criado.');
+                $steps = portal_flow_sanitize_steps(json_decode((string)($_POST['steps_json'] ?? '[]'), true));
+                if (!$steps) portal_redirect($url('workflows', ['edit' => $wfId ?: 'new']), '', 'Adicione ao menos um passo ao fluxo.');
+                $savedId = portal_flow_save($pdo, $pid, $wfId, $name, $trigger, $cfg, $steps, (int)$user['id']);
+                audit_log($wfId ? 'portal.flow_update' : 'portal.flow_create', 'portal', $pid, ['workflow_id' => $savedId, 'name' => $name, 'trigger' => $trigger]);
+                portal_redirect($url('workflows', ['edit' => $savedId]), 'Fluxo salvo.');
+
+            case 'flow_from_template':
+                $needManage();
+                $tpls = portal_flow_templates();
+                $tk = (string)($_POST['template'] ?? '');
+                if (!isset($tpls[$tk])) portal_redirect($url('workflows'), '', 'Modelo inválido.');
+                $tp = $tpls[$tk];
+                $savedId = portal_flow_save($pdo, $pid, null, $tp['nome'], $tp['gatilho'], $tp['config'], $tp['passos'], (int)$user['id']);
+                // Modelos que precisam de escolha (lista e coluna) começam pausados
+                if ($tp['gatilho'] === 'date_column') $pdo->prepare('UPDATE portal_workflows SET active = 0 WHERE id = ?')->execute([$savedId]);
+                audit_log('portal.flow_create', 'portal', $pid, ['workflow_id' => $savedId, 'template' => $tk]);
+                portal_redirect($url('workflows', ['edit' => $savedId]), $tp['gatilho'] === 'date_column' ? 'Fluxo criado pausado: escolha a lista e a coluna de data, salve e ative.' : 'Fluxo criado a partir do modelo. Confira e ajuste se quiser.');
 
             case 'toggle_workflow':
-                $needEdit();
+                $needManage();
                 $wf = $getWorkflow((int)($_POST['workflow_id'] ?? 0));
                 if ($wf) {
                     $newActive = !empty($wf['active']) ? 0 : 1;
-                    $pdo->prepare('UPDATE portal_workflows SET active = ? WHERE id = ?')->execute([$newActive, $wf['id']]);
+                    $pdo->prepare('UPDATE portal_workflows SET active = ?, fail_count = 0, next_run_at = NULL WHERE id = ?')->execute([$newActive, $wf['id']]);
                 }
-                portal_redirect($url('workflows'), 'Status do workflow atualizado.');
+                portal_redirect($url('workflows'), 'Status do fluxo atualizado.');
 
             case 'run_workflow':
                 $needEdit();
                 $wf = $getWorkflow((int)($_POST['workflow_id'] ?? 0));
-                if (!$wf) portal_redirect($back, '', 'Workflow inválido.');
-                $res = portal_execute_workflow($pdo, $config, $portal, $user, $wf);
+                if (!$wf) portal_redirect($back, '', 'Fluxo inválido.');
+                if ((string)$wf['trigger_type'] !== 'manual' && !$canManage) portal_redirect($url('workflows'), '', 'Só o proprietário executa na mão fluxos que têm outro gatilho.');
+                $res = portal_flow_run_now($pdo, $portal, $user, $wf);
                 if ($res['status'] === 'ok') {
-                    portal_redirect($url('workflows'), 'Workflow executado: ' . $res['summary']);
+                    portal_redirect($url('workflows'), 'Fluxo executado: ' . $res['summary']);
                 }
-                portal_redirect($url('workflows'), '', 'Falha no workflow: ' . $res['summary']);
+                portal_redirect($url('workflows'), '', 'Falha no fluxo: ' . $res['summary']);
+
+            case 'flow_run_doc':
+            case 'flow_run_item':
+                $wf = $getWorkflow((int)($_POST['workflow_id'] ?? 0));
+                $wantTrigger = $action === 'flow_run_doc' ? 'document_selected' : 'item_selected';
+                if (!$wf || empty($wf['active']) || $wf['trigger_type'] !== $wantTrigger) portal_redirect($back, '', 'Fluxo inválido.');
+                if ($action === 'flow_run_doc') {
+                    $d = $getDoc((int)($_POST['target'] ?? 0));
+                    if (!$d || !portal_acl_can_read_doc($acl, $d)) portal_redirect($back, '', 'Documento inválido.');
+                    $runCtx = portal_flow_doc_context($pdo, $portal, $d);
+                    if (!portal_flow_matches($pdo, $wf, $runCtx)) portal_redirect($back, '', 'Este fluxo não vale para documentos deste local.');
+                } else {
+                    $needEdit();
+                    $lst = $getList((int)($_POST['list'] ?? 0));
+                    $stIt = $pdo->prepare('SELECT * FROM portal_list_items WHERE id = ? AND list_id = ?');
+                    $stIt->execute([(int)($_POST['item_id'] ?? 0), (int)($lst['id'] ?? 0)]);
+                    $it = $stIt->fetch();
+                    if (!$lst || !$it) portal_redirect($back, '', 'Item inválido.');
+                    $runCtx = portal_flow_item_context($pdo, $portal, $lst, $it);
+                    if (!portal_flow_matches($pdo, $wf, $runCtx)) portal_redirect($back, '', 'Este fluxo não vale para esta lista.');
+                }
+                $res = portal_flow_run_now($pdo, $portal, $user, $wf, $runCtx);
+                portal_redirect($back, $res['status'] === 'ok' ? '⚡ ' . $wf['name'] . ': ' . $res['summary'] : '', $res['status'] === 'ok' ? '' : 'Falha no fluxo: ' . $res['summary']);
 
             case 'delete_workflow':
                 $needManage();
                 $wf = $getWorkflow((int)($_POST['workflow_id'] ?? 0));
-                if ($wf) $pdo->prepare('DELETE FROM portal_workflows WHERE id = ?')->execute([$wf['id']]);
-                portal_redirect($url('workflows'), 'Workflow excluído.');
+                if ($wf) {
+                    $pdo->prepare('DELETE FROM portal_workflow_logs WHERE workflow_id = ?')->execute([$wf['id']]);
+                    $pdo->prepare("DELETE FROM portal_flow_queue WHERE workflow_id = ? AND status = 'pending'")->execute([$wf['id']]);
+                    $pdo->prepare('DELETE FROM portal_workflows WHERE id = ?')->execute([$wf['id']]);
+                    audit_log('portal.flow_delete', 'portal', $pid, ['workflow_id' => (int)$wf['id'], 'name' => $wf['name']]);
+                }
+                portal_redirect($url('workflows'), 'Fluxo excluído.');
+
+            /* ----- Seguir (me avise quando mudar) ----- */
+            case 'follow':
+            case 'unfollow':
+                $fType = (string)($_POST['obj_type'] ?? '');
+                $fId = (int)($_POST['obj_id'] ?? 0);
+                $fOk = match ($fType) {
+                    'library' => ($o = $getLibrary($fId)) && portal_acl_can_see_container($acl, (int)$o['id'], null),
+                    'folder' => ($o = $getFolder($fId)) && portal_acl_can_see_container($acl, (int)$o['library_id'], (int)$o['id']),
+                    'document' => ($o = $getDoc($fId)) && portal_acl_can_read_doc($acl, $o),
+                    'list' => (bool)$getList($fId),
+                    default => false,
+                };
+                if (!$fOk) portal_redirect($back, '', 'Item inválido.');
+                portal_flow_follow($pdo, $pid, (int)$user['id'], $fType, $fId, $action === 'follow');
+                $fBack = (string)($_POST['back'] ?? '');
+                portal_redirect(str_starts_with($fBack, 'portal_view.php?') ? $fBack : $back, $action === 'follow' ? 'Você vai receber aviso quando algo mudar aqui.' : 'Você deixou de seguir.');
+
+            /* ----- Aprovações ----- */
+            case 'approval_respond':
+                $apId = (int)($_POST['approval_id'] ?? 0);
+                $decision = (string)($_POST['decision'] ?? '');
+                if (!in_array($decision, ['aprovado', 'recusado'], true)) portal_redirect($url('aprovacoes'), '', 'Resposta inválida.');
+                $msg = portal_approval_respond($pdo, $portal, $apId, (int)$user['id'], $decision, trim((string)($_POST['comment'] ?? '')));
+                portal_redirect($url('aprovacoes', ['id' => $apId]), $msg);
+
+            case 'approval_cancel':
+                $ap = portal_approval_get($pdo, (int)($_POST['approval_id'] ?? 0));
+                if (!$ap || (int)$ap['portal_id'] !== $pid || $ap['status'] !== 'pendente') portal_redirect($url('aprovacoes'), '', 'Aprovação inválida.');
+                if (!$canManage && (int)$ap['requested_by'] !== (int)$user['id']) portal_redirect($url('aprovacoes'), '', 'Só quem pediu ou um proprietário pode cancelar.');
+                portal_approval_complete($pdo, $portal, $ap, 'cancelado', trim((string)($_POST['comment'] ?? '')) ?: 'Cancelada por ' . $user['name'], (int)$user['id']);
+                portal_redirect($url('aprovacoes', ['id' => (int)$ap['id']]), 'Aprovação cancelada.');
+
+            /* ----- Avisos ----- */
+            case 'notices_read':
+                $pdo->prepare('UPDATE portal_notifications SET read_at = ? WHERE portal_id = ? AND user_id = ? AND read_at IS NULL')->execute([portal_flow_now(), $pid, (int)$user['id']]);
+                portal_redirect($url('avisos'), 'Todos os avisos marcados como lidos.');
+
+            case 'notice_open':
+                $stN = $pdo->prepare('SELECT * FROM portal_notifications WHERE id = ? AND user_id = ? AND portal_id = ?');
+                $stN->execute([(int)($_POST['notice_id'] ?? 0), (int)$user['id'], $pid]);
+                $nt = $stN->fetch();
+                if (!$nt) portal_redirect($url('avisos'), '', 'Aviso não encontrado.');
+                $pdo->prepare('UPDATE portal_notifications SET read_at = COALESCE(read_at, ?) WHERE id = ?')->execute([portal_flow_now(), (int)$nt['id']]);
+                $go = (string)$nt['link'];
+                // Só segue links do próprio sistema
+                $base = rtrim((string)($config['app']['base_url'] ?? ''), '/');
+                if ($go !== '' && $base !== '' && str_starts_with($go, $base . '/')) $go = substr($go, strlen($base) + 1);
+                portal_redirect(preg_match('#^[a-z_]+\.php\?#', $go) ? $go : $url('avisos'));
         }
     } catch (Throwable $ex) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -870,6 +994,17 @@ $hidden = static function (string $action, array $extra = []) use ($csrf, $porta
     $h = '<input type="hidden" name="csrf" value="' . e($csrf) . '"><input type="hidden" name="site" value="' . e($portal['slug']) . '"><input type="hidden" name="action" value="' . e($action) . '">';
     foreach ($extra as $k => $v) $h .= '<input type="hidden" name="' . e((string)$k) . '" value="' . e((string)$v) . '">';
     return $h;
+};
+// Fluxos que aparecem no botão ⚡ de documentos e itens
+$stSel = $pdo->prepare("SELECT * FROM portal_workflows WHERE portal_id = ? AND active = 1 AND trigger_type IN ('document_selected', 'item_selected') ORDER BY name");
+$stSel->execute([$pid]);
+$selFlows = ['document_selected' => [], 'item_selected' => []];
+foreach ($stSel->fetchAll() as $sf) $selFlows[$sf['trigger_type']][] = $sf;
+$selfUrl = 'portal_view.php?' . http_build_query(array_diff_key($_GET, ['ok' => 1, 'err' => 1]));
+$followBtn = static function (string $type, int $id, string $what = '') use ($pdo, $user, $hidden, $selfUrl): string {
+    $on = portal_flow_is_following($pdo, (int)$user['id'], $type, $id);
+    return '<form method="post" style="display:inline">' . $hidden($on ? 'unfollow' : 'follow', ['obj_type' => $type, 'obj_id' => $id, 'back' => $selfUrl])
+        . '<button class="sr-btn sr-btn-secondary sr-btn-sm" title="' . ($on ? 'Deixar de seguir' : 'Receber aviso quando algo mudar') . '">' . ($on ? '🔕 Deixar de seguir' : '🔔 Seguir') . ($what !== '' ? ' ' . e($what) : '') . '</button></form>';
 };
 $roomsQuery = static function (int $limit = 0) use ($pdo, $pid): array {
     $sql = "SELECT r.* FROM portal_rooms pr JOIN rooms r ON r.id = pr.room_id WHERE pr.portal_id = ?
@@ -1055,6 +1190,7 @@ elseif ($page === 'docs'):
         if ($verDoc && !portal_acl_can_read_doc($acl, $verDoc)) $verDoc = null;
     }
     $verUrl = static fn(int $docId) => $url('docs', array_filter(['lib' => $lib['id'] ?? null, 'folder' => $folderId, 'versions' => $docId]));
+    $docApprovals = portal_approval_status_map($pdo, $pid, 'document', array_column($docs, 'id'));
     $lockIcon = static fn(string $t, int $i) => portal_acl_is_restricted($acl, $t, $i) ? ' <span title="Acesso restrito a pessoas escolhidas">🔒</span>' : '';
     // Caminhos completos das pastas (para "Mover para")
     $folderLabels = [];
@@ -1187,7 +1323,7 @@ elseif ($page === 'docs'):
         <a href="<?= e($url('docs', ['lib' => $lib['id']])) ?>"><?= e($lib['name']) ?></a>
         <?php foreach ($folderPath($folderId) as $f): ?> <span>›</span> <a href="<?= e($url('docs', ['lib' => $lib['id'], 'folder' => $f['id']])) ?>"><?= e($f['name']) ?></a><?php endforeach; ?>
       </div>
-      <?php if ($hereEdit || $canManage): ?>
+      <?php if (true): ?>
       <div class="pt-toolbar-actions">
         <?php if ($hereEdit): ?>
         <form method="post" enctype="multipart/form-data" class="pt-upload">
@@ -1196,6 +1332,7 @@ elseif ($page === 'docs'):
         </form>
         <button class="sr-btn sr-btn-secondary sr-btn-sm" onclick="ptPrompt('create_folder', 0, 'Nome da nova pasta', '')">📁 Nova pasta</button>
         <?php endif; ?>
+        <?= $followBtn($folderId ? 'folder' : 'library', $folderId ?: (int)$lib['id'], $folderId ? 'a pasta' : 'a biblioteca') ?>
         <?php if ($canManage): ?>
           <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($permUrl($folderId ? 'folder' : 'library', $folderId ?: (int)$lib['id'])) ?>#permissoes">🔐 Permissões <?= $folderId ? 'da pasta' : 'da biblioteca' ?></a>
           <button class="sr-btn sr-btn-secondary sr-btn-sm" onclick="ptPrompt('rename_library', 0, 'Novo nome da biblioteca', <?= e(json_encode($lib['name'])) ?>)">✎ Renomear biblioteca</button>
@@ -1227,11 +1364,20 @@ elseif ($page === 'docs'):
       <?php endforeach; ?>
       <?php foreach ($docs as $d): ?>
         <tr>
-          <td><a class="pt-file" href="portal_file.php?doc=<?= (int)$d['id'] ?>"><?= portal_file_icon($d['original_name']) ?> <?= e($d['original_name']) ?></a><?= $lockIcon('document', (int)$d['id']) ?></td>
+          <td><a class="pt-file" href="portal_file.php?doc=<?= (int)$d['id'] ?>"><?= portal_file_icon($d['original_name']) ?> <?= e($d['original_name']) ?></a><?= $lockIcon('document', (int)$d['id']) ?>
+            <?php if ($apD = $docApprovals[(int)$d['id']] ?? null): ?><a class="sr-badge" style="font-size:9px;margin-left:6px" href="<?= e($url('aprovacoes', ['id' => $apD['id']])) ?>" title="<?= e($apD['title']) ?>"><?= e(['pendente' => '⏳ Aguardando aprovação', 'aprovado' => '✅ Aprovado', 'recusado' => '⛔ Recusado', 'vencido' => '⌛ Aprovação vencida', 'cancelado' => 'Aprovação cancelada'][$apD['status']] ?? $apD['status']) ?></a><?php endif; ?>
+          </td>
           <td><?= e(portal_fmt_date($d['updated_at'] ?: $d['created_at'])) ?></td>
           <td><?= e((string)$d['uploader']) ?></td>
           <td><?= e(portal_human_size((int)$d['file_size'])) ?></td>
           <td class="pt-row-actions">
+            <?php if ($selFlows['document_selected']): ?>
+              <form method="post" style="display:inline"><?= $hidden('flow_run_doc', $ctx + ['target' => $d['id']]) ?>
+                <select name="workflow_id" onchange="if(this.value&&confirm('Executar o fluxo neste documento?'))this.form.submit();else this.value=''" title="Executar fluxo"><option value="">⚡</option><?php foreach ($selFlows['document_selected'] as $sf): ?><option value="<?= (int)$sf['id'] ?>"><?= e($sf['name']) ?></option><?php endforeach; ?></select>
+              </form>
+            <?php endif; ?>
+            <?php $fOn = portal_flow_is_following($pdo, (int)$user['id'], 'document', (int)$d['id']); ?>
+            <form method="post" style="display:inline"><?= $hidden($fOn ? 'unfollow' : 'follow', ['obj_type' => 'document', 'obj_id' => (int)$d['id'], 'back' => $selfUrl]) ?><button title="<?= $fOn ? 'Deixar de seguir' : 'Seguir este documento' ?>"><?= $fOn ? '🔕' : '🔔' ?></button></form>
             <a href="<?= e($verUrl((int)$d['id'])) ?>#versoes" title="Versões (atual: <?= (int)($d['version_no'] ?? 1) ?>)">🕘<?= (int)($d['version_no'] ?? 1) > 1 ? '<span class="pt-small">' . (int)$d['version_no'] . '</span>' : '' ?></a>
             <?php if ($canManage): ?><a href="<?= e($permUrl('document', (int)$d['id'])) ?>#permissoes" title="Permissões">🔐</a><?php endif; ?>
             <?php if (portal_acl_can_edit_doc($acl, $d)): ?>
@@ -1739,6 +1885,7 @@ elseif ($page === 'lists'):
         </div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <?= $followBtn('list', (int)$selList['id'], 'a lista') ?>
         <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('lists', ['list' => $selList['id'], 'export' => 'xlsx'])) ?>">⬇ Exportar Excel (.xlsx)</a>
         <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('lists', ['list' => $selList['id'], 'export' => 'csv'])) ?>">⬇ Exportar CSV</a>
         <?php if ($canEdit): ?>
@@ -1795,6 +1942,12 @@ elseif ($page === 'lists'):
               <?php endforeach; ?>
               <?php if ($canEdit): ?>
                 <td style="text-align:right;white-space:nowrap;">
+                  <?php $itemFlows = array_filter($selFlows['item_selected'], static fn($sf) => !($lf = (int)(portal_flow_config($sf)['lista'] ?? $sf['trigger_list_id'] ?? 0)) || $lf === (int)$selList['id']); ?>
+                  <?php if ($itemFlows): ?>
+                    <form method="post" style="display:inline"><?= $hidden('flow_run_item', ['list' => $selList['id'], 'item_id' => $iid]) ?>
+                      <select name="workflow_id" class="sr-input" style="width:auto;display:inline-block;padding:2px 4px" onchange="if(this.value&&confirm('Executar o fluxo neste item?'))this.form.submit();else this.value=''" title="Executar fluxo"><option value="">⚡</option><?php foreach ($itemFlows as $sf): ?><option value="<?= (int)$sf['id'] ?>"><?= e($sf['name']) ?></option><?php endforeach; ?></select>
+                    </form>
+                  <?php endif; ?>
                   <button type="button" class="sr-btn sr-btn-secondary sr-btn-sm" onclick="document.getElementById('rowView_<?= $iid ?>').style.display='none';document.getElementById('rowEdit_<?= $iid ?>').style.display='table-row';" title="Editar">✏️</button>
                   <form method="post" style="display:inline;" onsubmit="return confirm('Remover este item?')"><?= $hidden('delete_list_item', ['list' => $selList['id'], 'item_id' => $iid]) ?><button class="sr-btn sr-btn-secondary sr-btn-sm" title="Remover">✕</button></form>
                 </td>
@@ -2194,22 +2347,274 @@ elseif ($page === 'workflows'):
     $stWf = $pdo->prepare('SELECT w.*, l.name AS list_name FROM portal_workflows w LEFT JOIN portal_lists l ON l.id = w.trigger_list_id WHERE w.portal_id = ? ORDER BY w.id DESC');
     $stWf->execute([$pid]);
     $workflows = $stWf->fetchAll();
-    $stLists = $pdo->prepare('SELECT id, name FROM portal_lists WHERE portal_id = ? ORDER BY name');
-    $stLists->execute([$pid]);
-    $wfLists = $stLists->fetchAll();
-    $stLogs = $pdo->prepare('SELECT lg.*, wf.name AS wf_name FROM portal_workflow_logs lg JOIN portal_workflows wf ON wf.id = lg.workflow_id WHERE wf.portal_id = ? ORDER BY lg.id DESC LIMIT 20');
+    $stLogs = $pdo->prepare('SELECT lg.*, wf.name AS wf_name FROM portal_workflow_logs lg JOIN portal_workflows wf ON wf.id = lg.workflow_id WHERE wf.portal_id = ? ORDER BY lg.id DESC LIMIT 30');
     $stLogs->execute([$pid]);
     $wfLogs = $stLogs->fetchAll();
+    $stQ = $pdo->prepare("SELECT COUNT(*) FROM portal_flow_queue WHERE portal_id = ? AND status IN ('pending', 'running')");
+    $stQ->execute([$pid]);
+    $queueCount = (int)$stQ->fetchColumn();
+    $editParam = (string)($_GET['edit'] ?? '');
+    $editWf = ($editParam !== '' && $canManage) ? ($editParam === 'new' ? [] : $getWorkflow((int)$editParam)) : null;
 ?>
   <div class="pt-page-head">
-    <div><h1>Workflows</h1><p class="pt-muted">Automatize tarefas, notificações e envio de e-mails para o grupo do portal.</p></div>
-    <?php if ($canEdit): ?><button class="sr-btn sr-btn-primary" onclick="document.getElementById('dlgNewWf').showModal()">+ Novo workflow</button><?php endif; ?>
+    <div><h1>Fluxos</h1><p class="pt-muted">Automatize avisos, aprovações, tarefas e integrações. Cada fluxo tem um gatilho e um ou mais passos.<?= $queueCount ? ' · ' . $queueCount . ' execução(ões) na fila' : '' ?></p></div>
+    <?php if ($canManage && $editWf === null): ?><a class="sr-btn sr-btn-primary" href="<?= e($url('workflows', ['edit' => 'new'])) ?>">+ Novo fluxo</a><?php endif; ?>
   </div>
 
+<?php if ($editWf !== null):
+    // Dados para o editor
+    $stL = $pdo->prepare('SELECT id, name, columns_json FROM portal_lists WHERE portal_id = ? ORDER BY name');
+    $stL->execute([$pid]);
+    $edLists = array_map(static fn($l) => ['id' => (int)$l['id'], 'name' => (string)$l['name'], 'cols' => array_values(array_map('strval', json_decode((string)$l['columns_json'], true) ?: []))], $stL->fetchAll());
+    $stL = $pdo->prepare('SELECT id, name FROM portal_libraries WHERE portal_id = ? ORDER BY name');
+    $stL->execute([$pid]);
+    $edLibs = $stL->fetchAll();
+    $stL = $pdo->prepare('SELECT f.id, f.name, f.parent_id, f.library_id FROM portal_folders f JOIN portal_libraries l ON l.id = f.library_id WHERE l.portal_id = ? ORDER BY f.name');
+    $stL->execute([$pid]);
+    $edFoldersRaw = $stL->fetchAll();
+    $fById = array_column($edFoldersRaw, null, 'id');
+    $edFolders = [];
+    foreach ($edFoldersRaw as $f) {
+        $parts = [$f['name']]; $p = $f['parent_id']; $g = 0;
+        while ($p !== null && isset($fById[$p]) && $g++ < 50) { array_unshift($parts, $fById[$p]['name']); $p = $fById[$p]['parent_id']; }
+        $edFolders[] = ['id' => (int)$f['id'], 'lib' => (int)$f['library_id'], 'name' => implode(' / ', $parts)];
+    }
+    $stL = $pdo->prepare('SELECT id, name FROM portal_channels WHERE portal_id = ? ORDER BY id');
+    $stL->execute([$pid]);
+    $edChannels = $stL->fetchAll();
+    $stL = $pdo->prepare('SELECT u.id, u.name, u.email FROM portal_members m JOIN users u ON u.id = m.user_id WHERE m.portal_id = ? AND u.active = 1 ORDER BY u.name');
+    $stL->execute([$pid]);
+    $edMembers = $stL->fetchAll();
+    $edCfg = $editWf ? portal_flow_config($editWf) : [];
+    $edTrigger = (string)($editWf['trigger_type'] ?? 'manual');
+    $edSteps = $editWf ? portal_flow_steps($editWf) : [['action' => 'aviso', 'quem' => 'grupo', 'titulo' => '', 'texto' => '']];
+    $edVars = [];
+    foreach (PORTAL_FLOW_TRIGGERS as $grp) foreach (array_keys($grp) as $tk) $edVars[$tk] = portal_flow_variables($tk);
+    $edData = [
+        'lists' => $edLists, 'libs' => array_map(static fn($l) => ['id' => (int)$l['id'], 'name' => (string)$l['name']], $edLibs), 'folders' => $edFolders,
+        'channels' => array_map(static fn($c) => ['id' => (int)$c['id'], 'name' => (string)$c['name']], $edChannels),
+        'members' => array_map(static fn($m) => ['id' => (int)$m['id'], 'name' => (string)($m['name'] ?: $m['email'])], $edMembers),
+        'actions' => PORTAL_FLOW_ACTIONS, 'ops' => PORTAL_FLOW_OPS, 'vars' => $edVars, 'steps' => $edSteps,
+        'priorities' => PORTAL_TASK_PRIORITIES, 'statuses' => PORTAL_TASK_STATUSES,
+    ];
+    $tcv = static fn(string $k, $def = '') => e((string)($edCfg[$k] ?? $def));
+?>
   <section class="pt-panel">
-    <?php if (!$workflows): ?><p class="pt-muted">Nenhum workflow configurado ainda.</p><?php endif; ?>
+    <div class="pt-panel-head"><h2><?= $editWf ? 'Editar fluxo' : 'Novo fluxo' ?></h2><a href="<?= e($url('workflows')) ?>">Voltar à lista</a></div>
+    <form method="post" id="wfForm" onsubmit="return wfSubmit()">
+      <?= $hidden('save_workflow', ['workflow_id' => (int)($editWf['id'] ?? 0)]) ?>
+      <input type="hidden" name="steps_json" id="wfStepsJson">
+      <div class="sr-form-group"><label class="sr-label">Nome</label><input class="sr-input" name="name" required maxlength="160" value="<?= e((string)($editWf['name'] ?? '')) ?>" placeholder="Ex.: Aprovação de protocolos"></div>
+      <div class="sr-form-group"><label class="sr-label">Quando rodar (gatilho)</label>
+        <select class="sr-input" name="trigger_type" id="wfTrigger" onchange="wfTriggerChanged()">
+          <?php foreach (PORTAL_FLOW_TRIGGERS as $grp => $items): ?>
+            <optgroup label="<?= e($grp) ?>"><?php foreach ($items as $tk => $tl): ?><option value="<?= e($tk) ?>"<?= $tk === $edTrigger ? ' selected' : '' ?>><?= e($tl) ?></option><?php endforeach; ?></optgroup>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div class="pt-flow-tc" style="display:flex; flex-wrap:wrap; gap:10px;">
+        <div class="sr-form-group" data-tc="list_item_created list_item_updated list_item_deleted item_selected date_column"><label class="sr-label">Lista</label>
+          <select class="sr-input" name="tc[lista]" id="wfTcLista" onchange="wfFillColumns()"><option value="0">Qualquer lista</option><?php foreach ($edLists as $l): ?><option value="<?= $l['id'] ?>"<?= (int)($edCfg['lista'] ?? $editWf['trigger_list_id'] ?? 0) === $l['id'] ? ' selected' : '' ?>><?= e($l['name']) ?></option><?php endforeach; ?></select></div>
+        <div class="sr-form-group" data-tc="date_column"><label class="sr-label">Coluna de data</label><input class="sr-input" name="tc[coluna]" list="wfColList" value="<?= $tcv('coluna') ?>" placeholder="Ex.: Validade"><datalist id="wfColList"></datalist></div>
+        <div class="sr-form-group" data-tc="document_created document_updated document_moved document_deleted document_selected"><label class="sr-label">Biblioteca</label>
+          <select class="sr-input" name="tc[biblioteca]"><option value="0">Qualquer biblioteca</option><?php foreach ($edLibs as $l): ?><option value="<?= (int)$l['id'] ?>"<?= (int)($edCfg['biblioteca'] ?? 0) === (int)$l['id'] ? ' selected' : '' ?>><?= e($l['name']) ?></option><?php endforeach; ?></select></div>
+        <div class="sr-form-group" data-tc="document_created document_updated document_moved document_deleted document_selected"><label class="sr-label">Pasta (e subpastas)</label>
+          <select class="sr-input" name="tc[pasta]"><option value="0">Qualquer pasta</option><?php foreach ($edFolders as $f): ?><option value="<?= $f['id'] ?>"<?= (int)($edCfg['pasta'] ?? 0) === $f['id'] ? ' selected' : '' ?>><?= e($f['name']) ?></option><?php endforeach; ?></select></div>
+        <div class="sr-form-group" data-tc="date_column task_due_soon"><label class="sr-label">Dias antes</label><input class="sr-input" type="number" min="0" max="365" name="tc[dias]" value="<?= $tcv('dias', '7') ?>" style="width:110px"></div>
+        <div class="sr-form-group" data-tc="schedule"><label class="sr-label">Frequência</label>
+          <select class="sr-input" name="tc[frequencia]"><?php foreach (['diario' => 'Todo dia', 'semanal' => 'Toda semana', 'mensal' => 'Todo mês', 'horas' => 'A cada N horas'] as $fk => $fl): ?><option value="<?= $fk ?>"<?= ($edCfg['frequencia'] ?? 'diario') === $fk ? ' selected' : '' ?>><?= $fl ?></option><?php endforeach; ?></select></div>
+        <div class="sr-form-group" data-tc="schedule"><label class="sr-label">Dia da semana</label>
+          <select class="sr-input" name="tc[dia_semana]"><?php foreach ([1 => 'Segunda', 2 => 'Terça', 3 => 'Quarta', 4 => 'Quinta', 5 => 'Sexta', 6 => 'Sábado', 7 => 'Domingo'] as $dk => $dl): ?><option value="<?= $dk ?>"<?= (int)($edCfg['dia_semana'] ?? 1) === $dk ? ' selected' : '' ?>><?= $dl ?></option><?php endforeach; ?></select></div>
+        <div class="sr-form-group" data-tc="schedule"><label class="sr-label">Dia do mês</label><input class="sr-input" type="number" min="1" max="31" name="tc[dia_mes]" value="<?= $tcv('dia_mes', '1') ?>" style="width:90px"></div>
+        <div class="sr-form-group" data-tc="schedule"><label class="sr-label">A cada (horas)</label><input class="sr-input" type="number" min="1" max="168" name="tc[a_cada_horas]" value="<?= $tcv('a_cada_horas', '1') ?>" style="width:90px"></div>
+        <div class="sr-form-group" data-tc="schedule date_column task_due_soon task_overdue"><label class="sr-label">Horário</label><input class="sr-input" type="time" name="tc[hora]" value="<?= $tcv('hora', '08:00') ?>"></div>
+        <div class="sr-form-group" data-tc="approval_completed"><label class="sr-label">Aprovação pedida pelo fluxo</label>
+          <select class="sr-input" name="tc[fluxo_origem]"><option value="0">Qualquer fluxo</option><?php foreach ($workflows as $ow): if ((int)$ow['id'] === (int)($editWf['id'] ?? 0)) continue; ?><option value="<?= (int)$ow['id'] ?>"<?= (int)($edCfg['fluxo_origem'] ?? 0) === (int)$ow['id'] ? ' selected' : '' ?>><?= e($ow['name']) ?></option><?php endforeach; ?></select></div>
+        <div class="sr-form-group" data-tc="approval_completed"><label class="sr-label">Resultado</label>
+          <select class="sr-input" name="tc[resultado]"><option value="">Qualquer</option><?php foreach (['aprovado' => 'Aprovado', 'recusado' => 'Recusado', 'vencido' => 'Prazo vencido'] as $rk => $rl): ?><option value="<?= $rk ?>"<?= ($edCfg['resultado'] ?? '') === $rk ? ' selected' : '' ?>><?= $rl ?></option><?php endforeach; ?></select></div>
+        <div class="sr-form-group" data-tc="webhook" style="flex:1 1 100%">
+          <?php if (!empty($edCfg['chave'])): ?>
+            <label class="sr-label">Endereço para o outro sistema chamar (POST com JSON)</label>
+            <input class="sr-input" readonly value="<?= e(portal_flow_abs_url('api/portal_flow_hook.php?site=' . rawurlencode((string)$portal['slug']) . '&fluxo=' . (int)$editWf['id'])) ?>" onclick="this.select()">
+            <label class="sr-label" style="margin-top:6px">Chave (cabeçalho X-Chave)</label>
+            <input class="sr-input" readonly value="<?= e((string)$edCfg['chave']) ?>" onclick="this.select()">
+            <label class="pt-small"><input type="checkbox" name="nova_chave" value="1"> Gerar chave nova ao salvar</label>
+          <?php else: ?><p class="pt-muted pt-small">O endereço e a chave aparecem aqui depois de salvar.</p><?php endif; ?>
+        </div>
+      </div>
+
+      <h3 style="margin-top: 14px;">Passos</h3>
+      <p class="pt-muted pt-small">Os passos rodam em ordem. Use {{variavel}} nos textos. Variáveis deste gatilho: <span id="wfVarList"></span></p>
+      <div id="wfSteps"></div>
+      <div class="pt-dialog-actions" style="justify-content: flex-start; margin-top: 12px;">
+        <button class="sr-btn sr-btn-primary">Salvar fluxo</button>
+        <a class="sr-btn sr-btn-secondary" href="<?= e($url('workflows')) ?>">Cancelar</a>
+      </div>
+    </form>
+  </section>
+  <datalist id="wfWho">
+    <option value="grupo">Quem tem acesso ao item</option><option value="membros">Todos os membros</option><option value="proprietarios">Proprietários do site</option>
+    <option value="usuario">Quem fez a ação</option><option value="criado_por">Quem criou o item ou documento</option><option value="alterado_por">Quem alterou o item</option><option value="responsavel">Responsável da tarefa</option>
+    <?php foreach ($edMembers as $m): ?><option value="id:<?= (int)$m['id'] ?>"><?= e((string)($m['name'] ?: $m['email'])) ?></option><?php endforeach; ?>
+  </datalist>
+  <datalist id="wfVars"></datalist>
+  <style>
+    .wf-step{border:1px solid rgba(148,163,184,.3);border-radius:10px;padding:12px;margin:10px 0;background:rgba(148,163,184,.05)}
+    .wf-step .wf-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+    .wf-step .wf-head strong{min-width:64px}
+    .wf-step .wf-grid{display:flex;flex-wrap:wrap;gap:8px}
+    .wf-step .wf-grid label{display:flex;flex-direction:column;font-size:.8rem;flex:1 1 220px}
+    .wf-step .wf-grid label.wide{flex-basis:100%}
+    .wf-branch{margin-top:10px;padding-left:12px;border-left:3px solid #22c55e}
+    .wf-branch.no{border-left-color:#ef4444}
+    .wf-cond{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:.85rem}
+    .wf-step button.mini{border:0;background:transparent;cursor:pointer;font-size:1rem;padding:2px 6px}
+  </style>
+  <script>
+  (function () {
+    var D = <?= json_encode($edData, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+    var model = D.steps;
+    var FIELDS = {
+      email_grupo: [['quem', 'Para', 'select', {grupo: 'Quem tem acesso ao item', membros: 'Todos os membros'}], ['assunto', 'Assunto'], ['texto', 'Mensagem', 'area']],
+      email_pessoa: [['quem', 'Para quem', 'who'], ['assunto', 'Assunto'], ['texto', 'Mensagem', 'area']],
+      email_pessoas: [['para', 'Endereços (separados por vírgula; aceita {{variavel}})'], ['assunto', 'Assunto'], ['texto', 'Mensagem', 'area']],
+      aviso: [['quem', 'Para quem', 'who'], ['titulo', 'Título'], ['texto', 'Texto', 'area']],
+      mensagem_canal: [['canal', 'Canal', 'channel'], ['texto', 'Mensagem', 'area']],
+      criar_tarefa: [['titulo', 'Título'], ['responsavel', 'Responsável (opcional)', 'who'], ['prazo_dias', 'Prazo (dias a partir de hoje)', 'number'], ['prioridade', 'Prioridade', 'select', D.priorities], ['texto', 'Descrição', 'area']],
+      status_tarefa: [['status', 'Novo estado', 'select', D.statuses]],
+      alterar_item: [['coluna', 'Coluna'], ['valor', 'Novo valor (aceita {{variavel}})']],
+      criar_item: [['lista', 'Lista de destino', 'list'], ['valores', 'Valores das colunas', 'values']],
+      copiar_documento: [['biblioteca', 'Biblioteca de destino', 'lib'], ['pasta', 'Pasta de destino', 'folder']],
+      mover_documento: [['biblioteca', 'Biblioteca de destino', 'lib'], ['pasta', 'Pasta de destino', 'folder']],
+      permissao: [['modo', 'O que fazer', 'select', {liberar: 'Liberar acesso a pessoas', restringir: 'Restringir e liberar só as pessoas', herdar: 'Voltar a seguir a pasta'}], ['quem', 'Pessoas', 'who'], ['acesso', 'Acesso', 'select', {read: 'Ler', edit: 'Editar'}], ['copiar_membros', 'Ao restringir, manter os membros atuais', 'check']],
+      aprovacao: [['aprovadores', 'Aprovadores (vírgula para vários)', 'who'], ['modo', 'Precisa de', 'select', {primeiro: 'Resposta do primeiro', todos: 'Aprovação de todos'}], ['titulo', 'Título do pedido'], ['prazo_dias', 'Prazo (dias, 0 = sem prazo)', 'number'], ['lembrete_dias', 'Lembrete a cada (dias, 0 = sem)', 'number'], ['ao_vencer', 'Se o prazo vencer', 'select', {recusar: 'Considerar recusado', manter: 'Continuar esperando'}], ['texto', 'Mensagem aos aprovadores', 'area']],
+      chamar_sistema: [['url', 'Endereço (https://...)'], ['chave', 'Chave para assinar (opcional, vai no cabeçalho X-Assinatura)']],
+      parar: []
+    };
+    function el(tag, attrs, kids) {
+      var n = document.createElement(tag);
+      for (var k in (attrs || {})) { if (k === 'text') n.textContent = attrs[k]; else if (k === 'class') n.className = attrs[k]; else n.setAttribute(k, attrs[k]); }
+      (kids || []).forEach(function (c) { if (c) n.appendChild(c); });
+      return n;
+    }
+    function opt(sel, v, label, cur) { var o = el('option', {value: v, text: label}); if (String(cur) === String(v)) o.selected = true; sel.appendChild(o); }
+    function fieldInput(step, f) {
+      var key = f[0], type = f[2] || 'text', cur = step[key] == null ? '' : step[key], inp;
+      if (type === 'area') { inp = el('textarea', {class: 'sr-input', rows: '3'}); inp.value = cur; }
+      else if (type === 'select' || type === 'channel' || type === 'list' || type === 'lib' || type === 'folder') {
+        inp = el('select', {class: 'sr-input'});
+        if (type === 'select') { for (var k in f[3]) opt(inp, k, f[3][k], cur); if (cur === '') step[key] = Object.keys(f[3])[0]; }
+        if (type === 'channel') { opt(inp, 0, 'Primeiro canal (geral)', cur); D.channels.forEach(function (c) { opt(inp, c.id, '#' + c.name, cur); }); }
+        if (type === 'list') { opt(inp, 0, 'Escolha…', cur); D.lists.forEach(function (l) { opt(inp, l.id, l.name, cur); }); }
+        if (type === 'lib') { opt(inp, 0, 'Mesma biblioteca', cur); D.libs.forEach(function (l) { opt(inp, l.id, l.name, cur); }); }
+        if (type === 'folder') { opt(inp, 0, 'Raiz da biblioteca', cur); D.folders.forEach(function (fo) { if (!step.biblioteca || +step.biblioteca === fo.lib) opt(inp, fo.id, fo.name, cur); }); }
+      } else if (type === 'check') { inp = el('input', {type: 'checkbox'}); inp.checked = !!cur && cur !== '0'; }
+      else if (type === 'values') {
+        var box = el('div', {class: 'wf-grid'});
+        var lst = D.lists.filter(function (l) { return +l.id === +step.lista; })[0];
+        step.valores = step.valores || {};
+        if (!lst) box.appendChild(el('span', {class: 'pt-muted pt-small', text: 'Escolha a lista para preencher as colunas.'}));
+        else lst.cols.forEach(function (c) {
+          var i = el('input', {class: 'sr-input', placeholder: '{{variavel}} ou texto'}); i.value = step.valores[c] || '';
+          i.addEventListener('input', function () { step.valores[c] = i.value; });
+          box.appendChild(el('label', {}, [document.createTextNode(c), i]));
+        });
+        return box;
+      } else {
+        inp = el('input', {class: 'sr-input', type: type === 'number' ? 'number' : 'text'}); inp.value = cur;
+        if (type === 'who') inp.setAttribute('list', 'wfWho');
+      }
+      var ev = (inp.tagName === 'SELECT' || type === 'check') ? 'change' : 'input';
+      inp.addEventListener(ev, function () {
+        step[key] = type === 'check' ? (inp.checked ? '1' : '') : inp.value;
+        if (key === 'lista' || key === 'biblioteca') render();
+      });
+      return inp;
+    }
+    function stepCard(list, idx, depth) {
+      var step = list[idx];
+      var card = el('div', {class: 'wf-step'});
+      var sel = el('select', {class: 'sr-input', style: 'flex:1 1 260px'});
+      for (var a in D.actions) { if (depth > 0 && a === 'aprovacao' && depth > 1) continue; opt(sel, a, D.actions[a], step.action); }
+      sel.addEventListener('change', function () { list[idx] = {action: sel.value, se: step.se}; render(); });
+      var up = el('button', {type: 'button', class: 'mini', title: 'Subir', text: '↑'}), dn = el('button', {type: 'button', class: 'mini', title: 'Descer', text: '↓'}), rm = el('button', {type: 'button', class: 'mini', title: 'Remover', text: '✕'});
+      up.onclick = function () { if (idx > 0) { list.splice(idx - 1, 0, list.splice(idx, 1)[0]); render(); } };
+      dn.onclick = function () { if (idx < list.length - 1) { list.splice(idx + 1, 0, list.splice(idx, 1)[0]); render(); } };
+      rm.onclick = function () { list.splice(idx, 1); render(); };
+      card.appendChild(el('div', {class: 'wf-head'}, [el('strong', {text: 'Passo ' + (idx + 1)}), sel, up, dn, rm]));
+      var grid = el('div', {class: 'wf-grid'});
+      (FIELDS[step.action] || []).forEach(function (f) {
+        var lab = el('label', {class: (f[2] === 'area' || f[2] === 'values') ? 'wide' : ''}, [document.createTextNode(f[1])]);
+        lab.appendChild(fieldInput(step, f));
+        grid.appendChild(lab);
+      });
+      card.appendChild(grid);
+      // Condição
+      var cond = el('div', {class: 'wf-cond'});
+      var chk = el('input', {type: 'checkbox'}); chk.checked = !!(step.se && step.se.field);
+      var fld = el('input', {class: 'sr-input', list: 'wfVars', placeholder: 'variável, ex.: campo:Prioridade', style: 'flex:1 1 180px'});
+      var op = el('select', {class: 'sr-input', style: 'flex:0 1 160px'});
+      for (var o in D.ops) opt(op, o, D.ops[o], step.se ? step.se.op : 'igual');
+      var val = el('input', {class: 'sr-input', placeholder: 'valor', style: 'flex:1 1 140px'});
+      if (step.se) { fld.value = step.se.field || ''; val.value = step.se.value || ''; }
+      function sync() { step.se = chk.checked ? {field: fld.value, op: op.value, value: val.value} : null; [fld, op, val].forEach(function (x) { x.disabled = !chk.checked; }); }
+      [chk, op].forEach(function (x) { x.addEventListener('change', sync); }); [fld, val].forEach(function (x) { x.addEventListener('input', sync); });
+      cond.appendChild(el('label', {}, [chk, document.createTextNode(' Só executar se')])); cond.appendChild(fld); cond.appendChild(op); cond.appendChild(val);
+      card.appendChild(cond); sync();
+      if (step.action === 'aprovacao') {
+        step.aprovado = step.aprovado || []; step.recusado = step.recusado || [];
+        card.appendChild(branch('Se aprovado', step.aprovado, depth + 1, ''));
+        card.appendChild(branch('Se recusado ou prazo vencido', step.recusado, depth + 1, 'no'));
+      }
+      return card;
+    }
+    function branch(title, list, depth, cls) {
+      var b = el('div', {class: 'wf-branch ' + cls}, [el('strong', {text: title})]);
+      list.forEach(function (_, i) { b.appendChild(stepCard(list, i, depth)); });
+      b.appendChild(addBtn(list));
+      return b;
+    }
+    function addBtn(list) {
+      var btn = el('button', {type: 'button', class: 'sr-btn sr-btn-secondary sr-btn-sm', text: '+ Adicionar passo'});
+      btn.onclick = function () { list.push({action: 'aviso', quem: 'grupo'}); render(); };
+      return btn;
+    }
+    function render() {
+      var box = document.getElementById('wfSteps'); box.innerHTML = '';
+      model.forEach(function (_, i) { box.appendChild(stepCard(model, i, 0)); });
+      box.appendChild(addBtn(model));
+    }
+    window.wfTriggerChanged = function () {
+      var t = document.getElementById('wfTrigger').value;
+      document.querySelectorAll('[data-tc]').forEach(function (n) { n.style.display = (' ' + n.getAttribute('data-tc') + ' ').indexOf(' ' + t + ' ') >= 0 ? '' : 'none'; });
+      var vars = (D.vars[t] || []).slice();
+      var l = D.lists.filter(function (x) { return +x.id === +document.getElementById('wfTcLista').value; })[0];
+      if (l) vars = vars.filter(function (v) { return v !== 'campo:NomeDaColuna'; }).concat(l.cols.map(function (c) { return 'campo:' + c; }));
+      document.getElementById('wfVarList').textContent = vars.map(function (v) { return '{{' + v + '}}'; }).join(' ');
+      var dl = document.getElementById('wfVars'); dl.innerHTML = '';
+      vars.concat(['resultado', 'aprovador', 'comentario_aprovacao']).forEach(function (v) { dl.appendChild(el('option', {value: v})); });
+    };
+    window.wfFillColumns = function () {
+      var l = D.lists.filter(function (x) { return +x.id === +document.getElementById('wfTcLista').value; })[0];
+      var dl = document.getElementById('wfColList'); dl.innerHTML = '';
+      (l ? l.cols : []).forEach(function (c) { dl.appendChild(el('option', {value: c})); });
+      wfTriggerChanged();
+    };
+    window.wfSubmit = function () {
+      if (!model.length) { alert('Adicione ao menos um passo.'); return false; }
+      document.getElementById('wfStepsJson').value = JSON.stringify(model);
+      return true;
+    };
+    render(); wfFillColumns();
+  })();
+  </script>
+
+<?php else: ?>
+  <section class="pt-panel">
+    <?php if (!$workflows): ?><p class="pt-muted">Nenhum fluxo configurado ainda.<?= $canManage ? ' Comece por um modelo abaixo.' : '' ?></p><?php endif; ?>
     <?php foreach ($workflows as $wf):
-      $cfg = json_decode((string)$wf['action_config_json'], true) ?: [];
+      $wfSteps = portal_flow_steps($wf);
+      $wfCfg = portal_flow_config($wf);
     ?>
       <div class="pt-item">
         <div class="pt-item-icon"><?= !empty($wf['active']) ? '⚡' : '⏸️' ?></div>
@@ -2217,80 +2622,172 @@ elseif ($page === 'workflows'):
           <div class="pt-item-title">
             <?= e($wf['name']) ?>
             <span class="sr-badge"><?= !empty($wf['active']) ? 'Ativo' : 'Pausado' ?></span>
+            <?php if ((int)($wf['fail_count'] ?? 0) > 0): ?><span class="sr-badge" style="background:rgba(220,38,38,.2);color:#f87171">⚠ <?= (int)$wf['fail_count'] ?> falha(s) seguidas</span><?php endif; ?>
           </div>
           <div class="pt-muted pt-small">
-            Gatilho: <strong><?= e(PORTAL_WORKFLOW_TRIGGERS[$wf['trigger_type']] ?? $wf['trigger_type']) ?></strong>
-            <?= $wf['list_name'] ? ' (' . e($wf['list_name']) . ')' : '' ?>
-            → Ação: <strong><?= e(PORTAL_WORKFLOW_ACTIONS[$wf['action_type']] ?? $wf['action_type']) ?></strong>
+            Gatilho: <strong><?= e(portal_flow_label((string)$wf['trigger_type'])) ?></strong><?= $wf['list_name'] ? ' (' . e($wf['list_name']) . ')' : '' ?>
+            → <?= count($wfSteps) ?> passo(s): <?= e(implode(', ', array_map(static fn($s) => PORTAL_FLOW_ACTIONS[$s['action']] ?? $s['action'], $wfSteps))) ?>
             <?= $wf['last_run_at'] ? ' · Última execução: ' . e(portal_fmt_date($wf['last_run_at'])) : '' ?>
+            <?= ($wf['trigger_type'] === 'schedule' && !empty($wf['next_run_at'])) ? ' · Próxima: ' . e(portal_fmt_date($wf['next_run_at'])) : '' ?>
           </div>
         </div>
-        <?php if ($canEdit): ?>
         <div class="pt-item-actions">
-          <form method="post"><?= $hidden('run_workflow', ['workflow_id' => $wf['id']]) ?><button class="sr-btn sr-btn-primary sr-btn-sm">▶ Executar</button></form>
-          <form method="post"><?= $hidden('toggle_workflow', ['workflow_id' => $wf['id']]) ?><button class="sr-btn sr-btn-secondary sr-btn-sm"><?= !empty($wf['active']) ? 'Pausar' : 'Ativar' ?></button></form>
+          <?php if ($canEdit && ($wf['trigger_type'] === 'manual' || $canManage) && !in_array($wf['trigger_type'], ['document_selected', 'item_selected'], true)): ?><form method="post" onsubmit="return confirm('Executar agora?')"><?= $hidden('run_workflow', ['workflow_id' => $wf['id']]) ?><button class="sr-btn sr-btn-primary sr-btn-sm">▶ Executar</button></form><?php endif; ?>
           <?php if ($canManage): ?>
-            <form method="post" onsubmit="return confirm('Excluir este workflow?')"><?= $hidden('delete_workflow', ['workflow_id' => $wf['id']]) ?><button class="sr-btn sr-btn-danger sr-btn-sm">✕</button></form>
+            <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($url('workflows', ['edit' => $wf['id']])) ?>">✎ Editar</a>
+            <form method="post"><?= $hidden('toggle_workflow', ['workflow_id' => $wf['id']]) ?><button class="sr-btn sr-btn-secondary sr-btn-sm"><?= !empty($wf['active']) ? 'Pausar' : 'Ativar' ?></button></form>
+            <form method="post" onsubmit="return confirm('Excluir este fluxo e o histórico dele?')"><?= $hidden('delete_workflow', ['workflow_id' => $wf['id']]) ?><button class="sr-btn sr-btn-danger sr-btn-sm">✕</button></form>
           <?php endif; ?>
         </div>
-        <?php endif; ?>
       </div>
     <?php endforeach; ?>
   </section>
+
+  <?php if ($canManage): ?>
+  <section class="pt-panel">
+    <div class="pt-panel-head"><h2>Modelos prontos</h2></div>
+    <?php foreach (portal_flow_templates() as $tk => $tp): ?>
+      <div class="pt-item">
+        <div class="pt-item-icon">📋</div>
+        <div class="pt-item-main"><div class="pt-item-title"><?= e($tp['nome']) ?></div><div class="pt-muted pt-small"><?= e($tp['descricao']) ?></div></div>
+        <div class="pt-item-actions"><form method="post"><?= $hidden('flow_from_template', ['template' => $tk]) ?><button class="sr-btn sr-btn-secondary sr-btn-sm">Usar modelo</button></form></div>
+      </div>
+    <?php endforeach; ?>
+  </section>
+  <?php endif; ?>
 
   <?php if ($wfLogs): ?>
   <section class="pt-panel">
     <div class="pt-panel-head"><h2>Histórico de execuções</h2></div>
-    <?php foreach ($wfLogs as $lg): ?>
+    <?php foreach ($wfLogs as $lg): $lgDet = json_decode((string)($lg['details'] ?? ''), true) ?: []; ?>
       <div class="pt-item">
         <div class="pt-item-icon"><?= $lg['status'] === 'ok' ? '✅' : '⚠️' ?></div>
         <div class="pt-item-main">
-          <div class="pt-item-title"><?= e($lg['wf_name']) ?></div>
-          <div class="pt-muted pt-small"><?= e((string)$lg['summary']) ?> · <?= e(portal_fmt_date($lg['created_at'])) ?></div>
+          <div class="pt-item-title"><?= e($lg['wf_name']) ?> <span class="pt-muted pt-small"><?= e(portal_flow_label((string)($lg['trigger_type'] ?? ''))) ?></span></div>
+          <div class="pt-muted pt-small"><?= e(portal_fmt_date($lg['created_at'])) ?></div>
+          <?php if ($lgDet): ?>
+            <details class="pt-small"><summary><?= e(mb_strimwidth((string)$lg['summary'], 0, 140, '…')) ?></summary>
+              <?php foreach ($lgDet as $ld): ?><div><?= ['ok' => '✔', 'erro' => '✖', 'pulado' => '↷'][$ld['status']] ?? '·' ?> <?= e((string)$ld['msg']) ?></div><?php endforeach; ?>
+            </details>
+          <?php else: ?><div class="pt-muted pt-small"><?= e((string)$lg['summary']) ?></div><?php endif; ?>
         </div>
       </div>
     <?php endforeach; ?>
   </section>
   <?php endif; ?>
+<?php endif; ?>
 
-  <?php if ($canEdit): ?>
-  <dialog id="dlgNewWf" class="pt-dialog">
-    <form method="post">
-      <?= $hidden('create_workflow') ?>
-      <h3>Novo Workflow</h3>
-      <div class="sr-form-group"><label class="sr-label">Nome</label><input class="sr-input" name="name" required placeholder="Ex: Avisar grupo sobre novo item"></div>
-      <div class="sr-form-group"><label class="sr-label">Gatilho</label>
-        <select class="sr-input" name="trigger_type">
-          <?php foreach (PORTAL_WORKFLOW_TRIGGERS as $tk => $tv): ?>
-            <option value="<?= $tk ?>"><?= e($tv) ?></option>
-          <?php endforeach; ?>
-        </select>
-      </div>
-      <div class="sr-form-group"><label class="sr-label">Lista associada (opcional, para gatilhos de Lista)</label>
-        <select class="sr-input" name="trigger_list_id">
-          <option value="0">— Qualquer lista —</option>
-          <?php foreach ($wfLists as $wl): ?>
-            <option value="<?= (int)$wl['id'] ?>"><?= e($wl['name']) ?></option>
-          <?php endforeach; ?>
-        </select>
-      </div>
-      <div class="sr-form-group"><label class="sr-label">Ação</label>
-        <select class="sr-input" name="action_type">
-          <?php foreach (PORTAL_WORKFLOW_ACTIONS as $ak => $av): ?>
-            <option value="<?= $ak ?>"><?= e($av) ?></option>
-          <?php endforeach; ?>
-        </select>
-      </div>
-      <div class="sr-form-group"><label class="sr-label">E-mails (somente se escolher destinatários específicos)</label><input class="sr-input" name="email_to" placeholder="a@dominio.com, b@dominio.com"></div>
-      <div class="sr-form-group"><label class="sr-label">Assunto / Título</label><input class="sr-input" name="subject" placeholder="[{{portal}}] Atualização em {{lista}}"></div>
-      <div class="sr-form-group"><label class="sr-label">Mensagem (variáveis: {{portal}}, {{usuario}}, {{lista}}, {{item}}, {{tarefa}})</label><textarea class="sr-input" name="body" rows="3" placeholder="Olá grupo, {{usuario}} atualizou {{lista}}: {{item}}"></textarea></div>
-      <div class="pt-dialog-actions">
-        <button type="button" class="sr-btn sr-btn-secondary" onclick="this.closest('dialog').close()">Cancelar</button>
-        <button class="sr-btn sr-btn-primary">Criar Workflow</button>
-      </div>
-    </form>
-  </dialog>
+<?php
+/* =====================================================================
+ * APROVAÇÕES
+ * ===================================================================== */
+elseif ($page === 'aprovacoes'):
+    $apOne = (int)($_GET['id'] ?? 0) ? portal_approval_get($pdo, (int)$_GET['id']) : null;
+    if ($apOne && (int)$apOne['portal_id'] !== $pid) $apOne = null;
+    $stA = $pdo->prepare("SELECT a.*, u.name AS requester FROM portal_approvals a LEFT JOIN users u ON u.id = a.requested_by
+                          JOIN portal_approval_responses r ON r.approval_id = a.id AND r.user_id = ? AND r.decision = 'pendente'
+                          WHERE a.portal_id = ? AND a.status = 'pendente' ORDER BY a.due_at IS NULL, a.due_at, a.id");
+    $stA->execute([(int)$user['id'], $pid]);
+    $apMine = $stA->fetchAll();
+    $stA = $pdo->prepare('SELECT a.*, u.name AS requester FROM portal_approvals a LEFT JOIN users u ON u.id = a.requested_by WHERE a.portal_id = ?'
+                         . ($canManage ? '' : ' AND (a.requested_by = ? OR EXISTS (SELECT 1 FROM portal_approval_responses r WHERE r.approval_id = a.id AND r.user_id = ?))')
+                         . ' ORDER BY a.id DESC LIMIT 60');
+    $stA->execute($canManage ? [$pid] : [$pid, (int)$user['id'], (int)$user['id']]);
+    $apAll = $stA->fetchAll();
+    $apLabel = ['pendente' => '⏳ Pendente', 'aprovado' => '✅ Aprovado', 'recusado' => '⛔ Recusado', 'vencido' => '⌛ Prazo vencido', 'cancelado' => '✕ Cancelado'];
+    $apObjLink = static function (array $a) use ($pdo, $url, $acl, $getDoc): string {
+        if ($a['object_type'] === 'document' && ($d = $getDoc((int)$a['object_id'])) && portal_acl_can_read_doc($acl, $d)) {
+            return '<a href="portal_file.php?doc=' . (int)$d['id'] . '">' . e($d['original_name']) . '</a>';
+        }
+        if ($a['object_type'] === 'document') return '<span class="pt-muted">documento sem acesso ou excluído</span>';
+        if ($a['object_type'] === 'list_item') return '<a href="' . e($url('lists')) . '">item de lista</a>';
+        if ($a['object_type'] === 'task') return '<a href="' . e($url('tasks')) . '">tarefa</a>';
+        return '';
+    };
+?>
+  <div class="pt-page-head"><div><h1>Aprovações</h1><p class="pt-muted">Pedidos de aprovação feitos pelos fluxos do site.</p></div></div>
+
+  <?php if ($apOne):
+    $apResp = portal_approval_responses($pdo, (int)$apOne['id']);
+    $myResp = null;
+    foreach ($apResp as $r) if ((int)$r['user_id'] === (int)$user['id']) $myResp = $r;
+    $canSee = $canManage || $myResp || (int)$apOne['requested_by'] === (int)$user['id'];
+  ?>
+  <?php if ($canSee): ?>
+  <section class="pt-panel">
+    <div class="pt-panel-head"><h2><?= e($apOne['title']) ?></h2><a href="<?= e($url('aprovacoes')) ?>">Ver todas</a></div>
+    <p><?= $apLabel[$apOne['status']] ?? e($apOne['status']) ?> · <?= $apOne['mode'] === 'todos' ? 'precisa de todos' : 'basta uma resposta' ?>
+       <?= $apOne['due_at'] ? ' · prazo ' . e(portal_fmt_date($apOne['due_at'])) : '' ?> · pedido em <?= e(portal_fmt_date($apOne['created_at'])) ?></p>
+    <?php if ($apOne['message']): ?><p><?= nl2br(e((string)$apOne['message'])) ?></p><?php endif; ?>
+    <p><?= $apObjLink($apOne) ?></p>
+    <div class="pt-table-wrap"><table class="pt-table"><thead><tr><th>Aprovador</th><th>Resposta</th><th>Comentário</th><th>Quando</th></tr></thead><tbody>
+      <?php foreach ($apResp as $r): ?><tr><td><?= e((string)($r['name'] ?: $r['email'])) ?></td><td><?= e(['pendente' => '⏳ Aguardando', 'aprovado' => '✅ Aprovou', 'recusado' => '⛔ Recusou'][$r['decision']] ?? $r['decision']) ?></td><td><?= nl2br(e((string)$r['comment'])) ?></td><td><?= e(portal_fmt_date($r['responded_at'])) ?></td></tr><?php endforeach; ?>
+    </tbody></table></div>
+    <?php if ($apOne['result_comment'] && $apOne['status'] !== 'pendente'): ?><p class="pt-muted pt-small"><?= e((string)$apOne['result_comment']) ?></p><?php endif; ?>
+    <?php if ($apOne['status'] === 'pendente' && $myResp && $myResp['decision'] === 'pendente'): ?>
+      <form method="post" style="margin-top:12px"><?= $hidden('approval_respond', ['approval_id' => (int)$apOne['id']]) ?>
+        <textarea class="sr-input" name="comment" rows="2" placeholder="Comentário (opcional)"></textarea>
+        <div class="pt-dialog-actions" style="justify-content:flex-start">
+          <button class="sr-btn sr-btn-primary" name="decision" value="aprovado">✅ Aprovar</button>
+          <button class="sr-btn sr-btn-danger" name="decision" value="recusado" onclick="return confirm('Recusar este pedido?')">⛔ Recusar</button>
+        </div>
+      </form>
+    <?php endif; ?>
+    <?php if ($apOne['status'] === 'pendente' && ($canManage || (int)$apOne['requested_by'] === (int)$user['id'])): ?>
+      <form method="post" style="margin-top:8px" onsubmit="return confirm('Cancelar este pedido de aprovação?')"><?= $hidden('approval_cancel', ['approval_id' => (int)$apOne['id']]) ?><button class="sr-btn sr-btn-secondary sr-btn-sm">Cancelar pedido</button></form>
+    <?php endif; ?>
+  </section>
   <?php endif; ?>
+  <?php endif; ?>
+
+  <section class="pt-panel">
+    <div class="pt-panel-head"><h2>Esperando você (<?= count($apMine) ?>)</h2></div>
+    <?php if (!$apMine): ?><p class="pt-muted">Nada esperando sua resposta.</p><?php endif; ?>
+    <?php foreach ($apMine as $a): ?>
+      <div class="pt-item"><div class="pt-item-icon">🗳️</div><div class="pt-item-main">
+        <a class="pt-item-title" href="<?= e($url('aprovacoes', ['id' => $a['id']])) ?>"><?= e($a['title']) ?></a>
+        <div class="pt-muted pt-small">Pedido por <?= e((string)($a['requester'] ?: 'fluxo')) ?> · <?= e(portal_fmt_date($a['created_at'])) ?><?= $a['due_at'] ? ' · prazo ' . e(portal_fmt_date($a['due_at'])) : '' ?></div>
+      </div></div>
+    <?php endforeach; ?>
+  </section>
+
+  <section class="pt-panel">
+    <div class="pt-panel-head"><h2><?= $canManage ? 'Todas as aprovações' : 'Que você pediu ou respondeu' ?></h2></div>
+    <?php if (!$apAll): ?><p class="pt-muted">Nenhuma aprovação ainda.</p><?php endif; ?>
+    <?php foreach ($apAll as $a): ?>
+      <div class="pt-item"><div class="pt-item-main">
+        <a class="pt-item-title" href="<?= e($url('aprovacoes', ['id' => $a['id']])) ?>"><?= e($a['title']) ?></a>
+        <div class="pt-muted pt-small"><?= $apLabel[$a['status']] ?? e($a['status']) ?> · <?= e((string)($a['requester'] ?: 'fluxo')) ?> · <?= e(portal_fmt_date($a['created_at'])) ?></div>
+      </div></div>
+    <?php endforeach; ?>
+  </section>
+
+<?php
+/* =====================================================================
+ * AVISOS
+ * ===================================================================== */
+elseif ($page === 'avisos'):
+    $stN = $pdo->prepare('SELECT * FROM portal_notifications WHERE portal_id = ? AND user_id = ? ORDER BY id DESC LIMIT 100');
+    $stN->execute([$pid, (int)$user['id']]);
+    $notices = $stN->fetchAll();
+?>
+  <div class="pt-page-head">
+    <div><h1>Avisos</h1><p class="pt-muted">Avisos dos fluxos e do que você segue neste site.</p></div>
+    <?php if ($notices): ?><form method="post"><?= $hidden('notices_read') ?><button class="sr-btn sr-btn-secondary">Marcar todos como lidos</button></form><?php endif; ?>
+  </div>
+  <section class="pt-panel">
+    <?php if (!$notices): ?><p class="pt-muted">Nenhum aviso. Use 🔔 Seguir numa biblioteca, pasta, documento ou lista para ser avisado quando algo mudar.</p><?php endif; ?>
+    <?php foreach ($notices as $n): ?>
+      <div class="pt-item" style="<?= $n['read_at'] ? 'opacity:.65' : '' ?>">
+        <div class="pt-item-icon"><?= $n['read_at'] ? '🔕' : '🔔' ?></div>
+        <div class="pt-item-main">
+          <form method="post" style="display:inline"><?= $hidden('notice_open', ['notice_id' => (int)$n['id']]) ?><button class="pt-item-title" style="background:none;border:0;padding:0;cursor:pointer;color:inherit;text-align:left"><?= e($n['title']) ?></button></form>
+          <?php if ($n['body']): ?><div class="pt-small"><?= nl2br(e((string)$n['body'])) ?></div><?php endif; ?>
+          <div class="pt-muted pt-small"><?= e(portal_fmt_date($n['created_at'])) ?></div>
+        </div>
+      </div>
+    <?php endforeach; ?>
+  </section>
 
 <?php endif;
 

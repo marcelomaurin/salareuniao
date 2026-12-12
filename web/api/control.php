@@ -165,6 +165,7 @@ if ($action === 'command') {
             case 'room.close':
                 $pdo->prepare("UPDATE rooms SET status = 'closed', updated_at = NOW() WHERE id = ?")->execute([$roomId]);
                 $applied = true;
+                if (!$pdo->inTransaction()) portal_room_flow_hook($pdo, $roomId, 'room_closed');
                 break;
 
             default:

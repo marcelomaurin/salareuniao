@@ -1187,3 +1187,22 @@ function token_cache_forget(string $token): void {
         @unlink($f);
     }
 }
+
+/**
+ * Avisa os fluxos dos sites do Portal ligados a uma sala (reunião encerrada, gravação
+ * pronta, participante entrou). Só carrega o Portal se a sala estiver ligada a algum site.
+ */
+function portal_room_flow_hook(PDO $pdo, int $roomId, string $trigger, array $extra = []): void {
+    try {
+        $st = $pdo->prepare('SELECT 1 FROM portal_rooms WHERE room_id = ? LIMIT 1');
+        $st->execute([$roomId]);
+        if (!$st->fetchColumn()) {
+            return;
+        }
+        require_once __DIR__ . '/portal.php';
+        require_once __DIR__ . '/portal_extensions.php';
+        portal_flow_room_event($pdo, $roomId, $trigger, $extra);
+    } catch (Throwable $e) {
+        error_log('portal_room_flow_hook: ' . $e->getMessage());
+    }
+}

@@ -540,6 +540,7 @@ function recordings_convert(PDO $pdo, int $id): bool
         ->execute([$mp4Name, (int)filesize($dst), $duration, $duration, $id]);
     @unlink($src);
     recordings_encrypt_ready($pdo, recordings_get($pdo, $id) ?? []);
+    portal_room_flow_hook($pdo, $roomId, 'recording_ready', ['gravacao' => $mp4Name]);
     return true;
 }
 

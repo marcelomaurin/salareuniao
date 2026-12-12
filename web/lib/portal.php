@@ -615,7 +615,9 @@ function portal_nav_items(): array {
         'docs'      => ['📁', 'Documentos'],
         'lists'     => ['📊', 'Listas'],
         'tasks'     => ['✅', 'Tarefas'],
-        'workflows' => ['⚡', 'Workflows'],
+        'workflows' => ['⚡', 'Fluxos'],
+        'aprovacoes' => ['🗳️', 'Aprovações'],
+        'avisos'    => ['🔔', 'Avisos'],
         'news'      => ['📰', 'Notícias'],
         'chat'      => ['💬', 'Conversas'],
         'rooms'     => ['🎥', 'Conferências'],
@@ -669,9 +671,21 @@ function portal_layout_start(string $title, array $user, ?array $portal = null, 
   </div>
   <div class="sr-container pt-layout">
     <nav class="pt-sidenav" aria-label="Navegação do site">
-      <?php foreach (portal_nav_items() as $key => [$icon, $label]):
+      <?php
+        // Contadores: avisos não lidos e aprovações esperando a pessoa
+        $navCount = ['avisos' => 0, 'aprovacoes' => 0];
+        if (function_exists('portal_flow_unread_count')) {
+            $navPdo = get_pdo();
+            $navCount['avisos'] = portal_flow_unread_count($navPdo, (int)$portal['id'], (int)$user['id']);
+            try {
+                $stNav = $navPdo->prepare("SELECT COUNT(*) FROM portal_approval_responses r JOIN portal_approvals a ON a.id = r.approval_id WHERE a.portal_id = ? AND a.status = 'pendente' AND r.user_id = ? AND r.decision = 'pendente'");
+                $stNav->execute([(int)$portal['id'], (int)$user['id']]);
+                $navCount['aprovacoes'] = (int)$stNav->fetchColumn();
+            } catch (Throwable $e) {}
+        }
+        foreach (portal_nav_items() as $key => [$icon, $label]):
           if ($key === 'settings' && !portal_can_manage($role)) continue; ?>
-        <a href="<?= e(portal_url_for($portal, $key)) ?>" class="pt-sidenav-link<?= $key === $page ? ' on' : '' ?>"><span><?= $icon ?></span> <?= e($label) ?></a>
+        <a href="<?= e(portal_url_for($portal, $key)) ?>" class="pt-sidenav-link<?= $key === $page ? ' on' : '' ?>"><span><?= $icon ?></span> <?= e($label) ?><?php if (!empty($navCount[$key])): ?> <span class="pt-count" style="background:#dc2626;color:#fff;"><?= (int)$navCount[$key] ?></span><?php endif; ?></a>
       <?php endforeach; ?>
     </nav>
     <main class="pt-main">
