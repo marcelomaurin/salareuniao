@@ -37,6 +37,16 @@ if ($docId && !portal_acl_can_read_doc(portal_acl_context($pdo, (int)$portal['id
 $path = $docId
     ? portal_document_path($pdo, (int)$row['library_id'], (int)$row['portal_id'], (string)$row['stored_name'])
     : portal_storage_dir((int)$row['portal_id']) . '/' . basename((string)$row['stored_name']);
+// Versão anterior do documento (?ver=N), com a mesma permissão de leitura do documento
+$verNo = (int)($_GET['ver'] ?? 0);
+if ($docId && $verNo > 0) {
+    $ver = portal_versions_get($pdo, $docId, $verNo);
+    if (!$ver) { http_response_code(404); exit('Versão não encontrada.'); }
+    $path = portal_versions_file_path((int)$row['portal_id'], $ver);
+    $info = pathinfo((string)$ver['original_name']);
+    $row['original_name'] = ($info['filename'] ?? 'arquivo') . ' (versão ' . $verNo . ')' . (isset($info['extension']) ? '.' . $info['extension'] : '');
+    $row['mime_type'] = (string)$ver['mime_type'];
+}
 if ($path === '' || !is_file($path)) { http_response_code(404); exit('Arquivo não encontrado no servidor.'); }
 
 $mime = (string)($row['mime_type'] ?: 'application/octet-stream');

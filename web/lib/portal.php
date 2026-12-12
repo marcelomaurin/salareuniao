@@ -13,6 +13,7 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/portal_acl.php';
+require_once __DIR__ . '/portal_versions.php';
 
 /* Compatibilidade com lib/db.php (db_is_pgsql) quando lib/db_compat.php não existe */
 if (!function_exists('db_driver')) {
@@ -575,6 +576,7 @@ function portal_delete_folder_tree(PDO $pdo, int $portalId, int $folderId): void
     $pdo->prepare('DELETE FROM portal_folders WHERE id = ?')->execute([$folderId]);
     portal_acl_forget($pdo, 'document', $docIds);
     portal_acl_forget($pdo, 'folder', [$folderId]);
+    portal_versions_forget($pdo, $portalId, $docIds);
 }
 
 /* ------------------------------------------------------------------ */

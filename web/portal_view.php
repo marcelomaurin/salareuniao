@@ -14,6 +14,7 @@ header('Cache-Control: no-store');
 
 $user = require_login();
 portal_ensure_schema($pdo);
+portal_versions_ensure_schema($pdo);
 
 $portal = portal_find($pdo, (string)($_GET['site'] ?? $_POST['site'] ?? ''));
 if (!$portal) {
@@ -160,7 +161,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 try { docstore_delete_location(docstore_library_location($pdo, (int)$lib['id'])); } catch (Throwable $e) {}
                 $stIds = $pdo->prepare('SELECT id FROM portal_documents WHERE library_id = ?');
                 $stIds->execute([$lib['id']]);
-                portal_acl_forget($pdo, 'document', $stIds->fetchAll(PDO::FETCH_COLUMN));
+                $libDocIds = $stIds->fetchAll(PDO::FETCH_COLUMN);
+                portal_acl_forget($pdo, 'document', $libDocIds);
+                portal_versions_forget($pdo, $pid, $libDocIds);
                 $stIds = $pdo->prepare('SELECT id FROM portal_folders WHERE library_id = ?');
                 $stIds->execute([$lib['id']]);
                 portal_acl_forget($pdo, 'folder', $stIds->fetchAll(PDO::FETCH_COLUMN));
@@ -214,18 +217,72 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!$files) portal_redirect($back, '', 'Selecione ao menos um arquivo (verifique também o limite de upload do PHP).');
                 $ins = $pdo->prepare('INSERT INTO portal_documents (library_id, folder_id, original_name, stored_name, file_size, mime_type, uploaded_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())');
                 $okCount = 0;
+                $verCount = 0;
                 $errors = [];
+                // Arquivo com o mesmo nome na mesma pasta vira nova versão (como no SharePoint)
+                $stSame = $pdo->prepare('SELECT * FROM portal_documents WHERE library_id = ? AND ' . ($folderId ? 'folder_id = ?' : 'folder_id IS NULL') . ' AND original_name = ? ORDER BY id LIMIT 1');
                 foreach ($files as $f) {
                     try {
+                        $cleanName = portal_clean_name((string)$f['name'], 255) ?: 'arquivo';
+                        $stSame->execute($folderId ? [$lib['id'], $folderId, $cleanName] : [$lib['id'], $cleanName]);
+                        $same = $stSame->fetch();
+                        if ($same && portal_acl_can_edit_doc($acl, $same)) {
+                            if ((int)$f['error'] !== UPLOAD_ERR_OK) throw new RuntimeException('Falha no envio de "' . $f['name'] . '" (código ' . (int)$f['error'] . ').');
+                            if ((int)$f['size'] > portal_max_upload_bytes()) throw new RuntimeException('"' . $f['name'] . '" excede o tamanho máximo permitido.');
+                            $no = portal_versions_replace($pdo, $pid, $same, (string)$f['tmp_name'], true, (int)$user['id'], null);
+                            audit_log('portal.doc_new_version', 'portal', $pid, ['document_id' => (int)$same['id'], 'name' => $same['original_name'], 'version' => $no]);
+                            $verCount++;
+                            continue;
+                        }
                         [$stored, $mime, $size] = portal_store_document($pdo, (int)$lib['id'], $f);
-                        $ins->execute([$lib['id'], $folderId, portal_clean_name((string)$f['name'], 255) ?: 'arquivo', $stored, $size, $mime, $user['id']]);
+                        $ins->execute([$lib['id'], $folderId, $cleanName, $stored, $size, $mime, $user['id']]);
                         $okCount++;
                     } catch (RuntimeException $ex) {
                         $errors[] = $ex->getMessage();
                     }
                 }
-                audit_log('portal.upload', 'portal', $pid, ['count' => $okCount]);
-                portal_redirect($back, $okCount ? $okCount . ' arquivo(s) enviado(s).' : '', implode(' ', $errors));
+                audit_log('portal.upload', 'portal', $pid, ['count' => $okCount, 'new_versions' => $verCount]);
+                $msg = trim(($okCount ? $okCount . ' arquivo(s) enviado(s). ' : '') . ($verCount ? $verCount . ' arquivo(s) com o mesmo nome viraram nova versão.' : ''));
+                portal_redirect($back, $msg, implode(' ', $errors));
+
+            /* ----- Versões ----- */
+            case 'new_version':
+                $d = $getDoc((int)($_POST['target'] ?? 0));
+                if (!$d) portal_redirect($back, '', 'Documento inválido.');
+                if (!portal_acl_can_edit_doc($acl, $d)) portal_redirect($back, '', 'Você não tem permissão para editar este documento.');
+                $verBack = $url('docs', array_filter(['lib' => (int)$d['library_id'], 'folder' => $docFolderId($d), 'versions' => (int)$d['id']]));
+                $vf = portal_uploaded_files('file')[0] ?? null;
+                if (!$vf || (int)$vf['error'] === UPLOAD_ERR_NO_FILE) portal_redirect($verBack, '', 'Selecione o arquivo da nova versão.');
+                if ((int)$vf['error'] !== UPLOAD_ERR_OK) portal_redirect($verBack, '', 'Falha no envio do arquivo (código ' . (int)$vf['error'] . ').');
+                if ((int)$vf['size'] > portal_max_upload_bytes()) portal_redirect($verBack, '', 'O arquivo excede o tamanho máximo permitido.');
+                try {
+                    $no = portal_versions_replace($pdo, $pid, $d, (string)$vf['tmp_name'], true, (int)$user['id'], trim((string)($_POST['comment'] ?? '')));
+                } catch (Throwable $ex) {
+                    portal_redirect($verBack, '', $ex->getMessage());
+                }
+                audit_log('portal.doc_new_version', 'portal', $pid, ['document_id' => (int)$d['id'], 'name' => $d['original_name'], 'version' => $no]);
+                portal_redirect($verBack, 'Versão ' . $no . ' enviada. A anterior ficou no histórico.');
+
+            case 'restore_version':
+            case 'delete_version':
+                $d = $getDoc((int)($_POST['target'] ?? 0));
+                if (!$d) portal_redirect($back, '', 'Documento inválido.');
+                $verNo = (int)($_POST['version'] ?? 0);
+                $verBack = $url('docs', array_filter(['lib' => (int)$d['library_id'], 'folder' => $docFolderId($d), 'versions' => (int)$d['id']]));
+                if ($action === 'delete_version') {
+                    $needManage();
+                    portal_versions_delete($pdo, $pid, (int)$d['id'], $verNo);
+                    audit_log('portal.doc_version_delete', 'portal', $pid, ['document_id' => (int)$d['id'], 'name' => $d['original_name'], 'version' => $verNo]);
+                    portal_redirect($verBack, 'Versão ' . $verNo . ' excluída do histórico.');
+                }
+                if (!portal_acl_can_edit_doc($acl, $d)) portal_redirect($verBack, '', 'Você não tem permissão para editar este documento.');
+                try {
+                    $no = portal_versions_restore($pdo, $pid, $d, $verNo, (int)$user['id']);
+                } catch (Throwable $ex) {
+                    portal_redirect($verBack, '', $ex->getMessage());
+                }
+                audit_log('portal.doc_version_restore', 'portal', $pid, ['document_id' => (int)$d['id'], 'name' => $d['original_name'], 'from_version' => $verNo, 'version' => $no]);
+                portal_redirect($verBack, 'Versão ' . $verNo . ' restaurada como versão ' . $no . '.');
 
             case 'rename_doc':
                 $d = $getDoc((int)($_POST['target'] ?? 0));
@@ -260,6 +317,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 portal_delete_document($pdo, (int)$d['library_id'], $pid, (string)$d['stored_name']);
                 $pdo->prepare('DELETE FROM portal_documents WHERE id = ?')->execute([$d['id']]);
                 portal_acl_forget($pdo, 'document', [(int)$d['id']]);
+                portal_versions_forget($pdo, $pid, [(int)$d['id']]);
                 audit_log('portal.doc_delete', 'portal', $pid, ['name' => $d['original_name']]);
                 portal_redirect($back, 'Documento excluído.');
 
@@ -990,6 +1048,13 @@ elseif ($page === 'docs'):
         $permObj = match ($permType) { 'library' => $getLibrary($permId), 'folder' => $getFolder($permId), default => $getDoc($permId) };
     }
     $permUrl = static fn(string $t, int $i) => $url('docs', array_filter(['lib' => $lib['id'] ?? null, 'folder' => $folderId, 'perm' => $t . ':' . $i]));
+    // Painel de versões (?versions=id), para quem pode ler o documento
+    $verDoc = null;
+    if ((int)($_GET['versions'] ?? 0) > 0) {
+        $verDoc = $getDoc((int)$_GET['versions']);
+        if ($verDoc && !portal_acl_can_read_doc($acl, $verDoc)) $verDoc = null;
+    }
+    $verUrl = static fn(int $docId) => $url('docs', array_filter(['lib' => $lib['id'] ?? null, 'folder' => $folderId, 'versions' => $docId]));
     $lockIcon = static fn(string $t, int $i) => portal_acl_is_restricted($acl, $t, $i) ? ' <span title="Acesso restrito a pessoas escolhidas">🔒</span>' : '';
     // Caminhos completos das pastas (para "Mover para")
     $folderLabels = [];
@@ -1066,6 +1131,55 @@ elseif ($page === 'docs'):
   </section>
   <?php endif; ?>
 
+  <?php if ($verDoc):
+    $verList = portal_versions_list($pdo, (int)$verDoc['id']);
+    $verEdit = portal_acl_can_edit_doc($acl, $verDoc);
+    $verCtx = ['lib' => $lib['id'] ?? 0, 'folder' => $folderId ?? 0, 'target' => (int)$verDoc['id']];
+    $stUp = $pdo->prepare('SELECT name FROM users WHERE id = ?');
+    $stUp->execute([(int)($verDoc['uploaded_by'] ?? 0)]);
+    $verCurUploader = (string)($stUp->fetchColumn() ?: '');
+  ?>
+  <section class="pt-panel" id="versoes" style="margin-bottom: 18px;">
+    <div class="pt-panel-head"><h2>🕘 Versões de "<?= e($verDoc['original_name']) ?>"</h2><a href="<?= e($url('docs', array_filter(['lib' => $lib['id'] ?? null, 'folder' => $folderId]))) ?>">Fechar</a></div>
+    <div class="pt-table-wrap"><table class="pt-table">
+      <thead><tr><th>Versão</th><th>Data</th><th>Por</th><th>Tamanho</th><th>Comentário</th><th></th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong><?= (int)($verDoc['version_no'] ?? 1) ?></strong> <span class="pt-muted pt-small">(atual)</span></td>
+          <td><?= e(portal_fmt_date($verDoc['updated_at'] ?: $verDoc['created_at'])) ?></td>
+          <td><?= e($verCurUploader) ?></td>
+          <td><?= e(portal_human_size((int)$verDoc['file_size'])) ?></td>
+          <td><?= e((string)($verDoc['version_comment'] ?? '')) ?></td>
+          <td class="pt-row-actions"><a href="portal_file.php?doc=<?= (int)$verDoc['id'] ?>" title="Baixar">⬇</a></td>
+        </tr>
+        <?php foreach ($verList as $v): ?>
+        <tr>
+          <td><?= (int)$v['version_no'] ?></td>
+          <td><?= e(portal_fmt_date($v['created_at'] ?: $v['archived_at'])) ?></td>
+          <td><?= e((string)$v['uploader']) ?></td>
+          <td><?= e(portal_human_size((int)$v['file_size'])) ?></td>
+          <td><?= e((string)($v['version_comment'] ?? '')) ?></td>
+          <td class="pt-row-actions">
+            <a href="portal_file.php?doc=<?= (int)$verDoc['id'] ?>&amp;ver=<?= (int)$v['version_no'] ?>" title="Baixar esta versão">⬇</a>
+            <?php if ($verEdit): ?><form method="post" onsubmit="return confirm('Restaurar a versão <?= (int)$v['version_no'] ?>? A versão atual fica guardada no histórico.')"><?= $hidden('restore_version', $verCtx + ['version' => $v['version_no']]) ?><button title="Restaurar esta versão">↺</button></form><?php endif; ?>
+            <?php if ($canManage): ?><form method="post" onsubmit="return confirm('Excluir a versão <?= (int)$v['version_no'] ?> do histórico? Não dá para desfazer.')"><?= $hidden('delete_version', $verCtx + ['version' => $v['version_no']]) ?><button title="Excluir esta versão">🗑</button></form><?php endif; ?>
+          </td>
+        </tr>
+        <?php endforeach; ?>
+        <?php if (!$verList): ?><tr><td colspan="6" class="pt-muted">Ainda não há versões anteriores.</td></tr><?php endif; ?>
+      </tbody>
+    </table></div>
+    <?php if ($verEdit): ?>
+    <form method="post" enctype="multipart/form-data" style="display:flex; gap:8px; flex-wrap:wrap; margin-top: 10px; align-items:center;"><?= $hidden('new_version', $verCtx) ?>
+      <input type="file" name="file" required class="sr-input" style="flex: 1 1 220px;">
+      <input type="text" name="comment" maxlength="255" class="sr-input" placeholder="O que mudou nesta versão (opcional)" style="flex: 2 1 260px;">
+      <button class="sr-btn sr-btn-primary sr-btn-sm">⬆ Enviar nova versão</button>
+    </form>
+    <p class="pt-muted pt-small" style="margin-top: 6px;">Enviar para a pasta um arquivo com o mesmo nome também cria uma nova versão.</p>
+    <?php endif; ?>
+  </section>
+  <?php endif; ?>
+
   <?php if ($lib): ?>
   <section class="pt-panel">
     <div class="pt-toolbar">
@@ -1118,6 +1232,7 @@ elseif ($page === 'docs'):
           <td><?= e((string)$d['uploader']) ?></td>
           <td><?= e(portal_human_size((int)$d['file_size'])) ?></td>
           <td class="pt-row-actions">
+            <a href="<?= e($verUrl((int)$d['id'])) ?>#versoes" title="Versões (atual: <?= (int)($d['version_no'] ?? 1) ?>)">🕘<?= (int)($d['version_no'] ?? 1) > 1 ? '<span class="pt-small">' . (int)$d['version_no'] . '</span>' : '' ?></a>
             <?php if ($canManage): ?><a href="<?= e($permUrl('document', (int)$d['id'])) ?>#permissoes" title="Permissões">🔐</a><?php endif; ?>
             <?php if (portal_acl_can_edit_doc($acl, $d)): ?>
             <button type="button" onclick="ptPrompt('rename_doc', <?= (int)$d['id'] ?>, 'Novo nome do arquivo', <?= e(json_encode($d['original_name'])) ?>)" title="Renomear">✎</button>
