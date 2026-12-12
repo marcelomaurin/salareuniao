@@ -34,6 +34,9 @@ if ($role === null) {
 $pid = (int)$portal['id'];
 $canEdit = portal_can_edit($role);
 $canManage = portal_can_manage($role);
+// Permissão por biblioteca, pasta e documento (lib/portal_acl.php)
+$acl = portal_acl_context($pdo, $pid, $user, $role);
+$docFolderId = static fn(array $d): ?int => isset($d['folder_id']) && $d['folder_id'] !== null ? (int)$d['folder_id'] : null;
 $page = (string)($_GET['p'] ?? 'home');
 if (!isset(portal_nav_items()[$page]) || ($page === 'settings' && !$canManage)) $page = 'home';
 
@@ -155,6 +158,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $s) portal_delete_document($pdo, (int)$lib['id'], $pid, (string)$s);
                 require_once __DIR__ . '/lib/docstore.php';
                 try { docstore_delete_location(docstore_library_location($pdo, (int)$lib['id'])); } catch (Throwable $e) {}
+                $stIds = $pdo->prepare('SELECT id FROM portal_documents WHERE library_id = ?');
+                $stIds->execute([$lib['id']]);
+                portal_acl_forget($pdo, 'document', $stIds->fetchAll(PDO::FETCH_COLUMN));
+                $stIds = $pdo->prepare('SELECT id FROM portal_folders WHERE library_id = ?');
+                $stIds->execute([$lib['id']]);
+                portal_acl_forget($pdo, 'folder', $stIds->fetchAll(PDO::FETCH_COLUMN));
+                portal_acl_forget($pdo, 'library', [(int)$lib['id']]);
                 $pdo->prepare('DELETE FROM portal_documents WHERE library_id = ?')->execute([$lib['id']]);
                 $pdo->prepare('DELETE FROM portal_folders WHERE library_id = ?')->execute([$lib['id']]);
                 $pdo->prepare('DELETE FROM portal_libraries WHERE id = ?')->execute([$lib['id']]);
@@ -162,7 +172,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 portal_redirect($url('docs'), 'Biblioteca excluída.');
 
             case 'create_folder':
-                $needEdit();
                 $lib = $getLibrary((int)($_POST['lib'] ?? 0));
                 $parentId = (int)($_POST['folder'] ?? 0) ?: null;
                 $parent = $parentId ? $getFolder($parentId) : null;
@@ -170,34 +179,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!$lib || $name === '' || ($parentId && (!$parent || (int)$parent['library_id'] !== (int)$lib['id']))) {
                     portal_redirect($back, '', 'Não foi possível criar a pasta.');
                 }
+                if (!portal_acl_can_edit($acl, (int)$lib['id'], $parentId)) portal_redirect($back, '', 'Você não tem permissão para editar este local.');
                 $pdo->prepare('INSERT INTO portal_folders (library_id, parent_id, name, created_by) VALUES (?, ?, ?, ?)')
                     ->execute([$lib['id'], $parentId, $name, $user['id']]);
                 portal_redirect($back, 'Pasta criada.');
 
             case 'rename_folder':
-                $needEdit();
                 $f = $getFolder((int)($_POST['target'] ?? 0));
                 $name = portal_clean_name((string)($_POST['name'] ?? ''));
                 if (!$f || $name === '') portal_redirect($back, '', 'Pasta inválida.');
+                if (!portal_acl_can_edit($acl, (int)$f['library_id'], (int)$f['id'])) portal_redirect($back, '', 'Você não tem permissão para editar esta pasta.');
                 $pdo->prepare('UPDATE portal_folders SET name = ? WHERE id = ?')->execute([$name, $f['id']]);
                 portal_redirect($back, 'Pasta renomeada.');
 
             case 'delete_folder':
-                $needEdit();
                 $f = $getFolder((int)($_POST['target'] ?? 0));
                 if (!$f) portal_redirect($back, '', 'Pasta inválida.');
+                if (!portal_acl_can_delete_folder($pdo, $acl, (int)$f['library_id'], (int)$f['id'])) {
+                    portal_redirect($back, '', 'Você não tem permissão para excluir esta pasta ou algo que está dentro dela.');
+                }
                 portal_delete_folder_tree($pdo, $pid, (int)$f['id']);
                 audit_log('portal.folder_delete', 'portal', $pid, ['folder' => $f['name']]);
                 portal_redirect($back, 'Pasta excluída com o seu conteúdo.');
 
             case 'upload':
-                $needEdit();
                 $lib = $getLibrary((int)($_POST['lib'] ?? 0));
                 $folderId = (int)($_POST['folder'] ?? 0) ?: null;
                 $folder = $folderId ? $getFolder($folderId) : null;
                 if (!$lib || ($folderId && (!$folder || (int)$folder['library_id'] !== (int)$lib['id']))) {
                     portal_redirect($back, '', 'Biblioteca ou pasta inválida.');
                 }
+                if (!portal_acl_can_edit($acl, (int)$lib['id'], $folderId)) portal_redirect($back, '', 'Você não tem permissão para enviar arquivos para este local.');
                 $files = array_filter(portal_uploaded_files('files'), static fn($f) => (int)$f['error'] !== UPLOAD_ERR_NO_FILE);
                 if (!$files) portal_redirect($back, '', 'Selecione ao menos um arquivo (verifique também o limite de upload do PHP).');
                 $ins = $pdo->prepare('INSERT INTO portal_documents (library_id, folder_id, original_name, stored_name, file_size, mime_type, uploaded_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())');
@@ -216,10 +228,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 portal_redirect($back, $okCount ? $okCount . ' arquivo(s) enviado(s).' : '', implode(' ', $errors));
 
             case 'rename_doc':
-                $needEdit();
                 $d = $getDoc((int)($_POST['target'] ?? 0));
                 $name = portal_clean_name((string)($_POST['name'] ?? ''), 255);
                 if (!$d || $name === '') portal_redirect($back, '', 'Documento inválido.');
+                if (!portal_acl_can_edit_doc($acl, $d)) portal_redirect($back, '', 'Você não tem permissão para editar este documento.');
                 // Nome real no disco acompanha o nome exibido (padrão TAI_DOCFILESMANAGER)
                 require_once __DIR__ . '/lib/docstore.php';
                 $newStored = '';
@@ -229,24 +241,73 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 portal_redirect($back, 'Documento renomeado.');
 
             case 'move_doc':
-                $needEdit();
                 $d = $getDoc((int)($_POST['target'] ?? 0));
                 $dest = (int)($_POST['dest'] ?? 0) ?: null;
                 $destF = $dest ? $getFolder($dest) : null;
                 if (!$d || ($dest && (!$destF || (int)$destF['library_id'] !== (int)$d['library_id']))) {
                     portal_redirect($back, '', 'Destino inválido.');
                 }
+                if (!portal_acl_can_edit_doc($acl, $d) || !portal_acl_can_edit($acl, (int)$d['library_id'], $dest)) {
+                    portal_redirect($back, '', 'Você não tem permissão para mover este documento para esse local.');
+                }
                 $pdo->prepare('UPDATE portal_documents SET folder_id = ?, updated_at = NOW() WHERE id = ?')->execute([$dest, $d['id']]);
                 portal_redirect($back, 'Documento movido.');
 
             case 'delete_doc':
-                $needEdit();
                 $d = $getDoc((int)($_POST['target'] ?? 0));
                 if (!$d) portal_redirect($back, '', 'Documento inválido.');
+                if (!portal_acl_can_edit_doc($acl, $d)) portal_redirect($back, '', 'Você não tem permissão para excluir este documento.');
                 portal_delete_document($pdo, (int)$d['library_id'], $pid, (string)$d['stored_name']);
                 $pdo->prepare('DELETE FROM portal_documents WHERE id = ?')->execute([$d['id']]);
+                portal_acl_forget($pdo, 'document', [(int)$d['id']]);
                 audit_log('portal.doc_delete', 'portal', $pid, ['name' => $d['original_name']]);
                 portal_redirect($back, 'Documento excluído.');
+
+            /* ----- Permissões de biblioteca, pasta e documento ----- */
+            case 'acl_restrict':
+            case 'acl_inherit':
+            case 'acl_grant':
+            case 'acl_revoke':
+                $needManage();
+                $aclType = (string)($_POST['acl_type'] ?? '');
+                $aclId = (int)($_POST['acl_id'] ?? 0);
+                $aclObj = match ($aclType) {
+                    'library' => $getLibrary($aclId),
+                    'folder' => $getFolder($aclId),
+                    'document' => $getDoc($aclId),
+                    default => null,
+                };
+                if (!$aclObj) portal_redirect($back, '', 'Item inválido.');
+                $aclName = (string)($aclObj['name'] ?? $aclObj['original_name'] ?? '');
+                $aclBack = $url('docs', array_filter([
+                    'lib' => (int)($_POST['lib'] ?? 0) ?: null,
+                    'folder' => (int)($_POST['folder'] ?? 0) ?: null,
+                    'perm' => $aclType . ':' . $aclId,
+                ]));
+                if ($action === 'acl_restrict') {
+                    portal_acl_restrict($pdo, $pid, $aclType, $aclId, (int)$user['id'], !empty($_POST['copy_members']));
+                    audit_log('portal.acl_restrict', 'portal', $pid, ['type' => $aclType, 'id' => $aclId, 'name' => $aclName]);
+                    portal_redirect($aclBack, 'Acesso restrito: agora só entram as pessoas listadas e os proprietários do site.');
+                }
+                if ($action === 'acl_inherit') {
+                    portal_acl_inherit($pdo, $aclType, $aclId);
+                    audit_log('portal.acl_inherit', 'portal', $pid, ['type' => $aclType, 'id' => $aclId, 'name' => $aclName]);
+                    portal_redirect($aclBack, 'O item voltou a seguir as permissões de onde ele está.');
+                }
+                $grantUser = (int)($_POST['user_id'] ?? 0);
+                $stMem = $pdo->prepare('SELECT 1 FROM portal_members WHERE portal_id = ? AND user_id = ?');
+                $stMem->execute([$pid, $grantUser]);
+                if (!$stMem->fetchColumn()) portal_redirect($aclBack, '', 'Escolha um membro do site. Para liberar outra pessoa, adicione-a antes ao site.');
+                if (!portal_acl_is_restricted($acl, $aclType, $aclId)) portal_redirect($aclBack, '', 'Restrinja o acesso ao item antes de escolher as pessoas.');
+                if ($action === 'acl_grant') {
+                    $access = ($_POST['access'] ?? '') === 'edit' ? 'edit' : 'read';
+                    portal_acl_grant($pdo, $pid, $aclType, $aclId, $grantUser, $access, (int)$user['id']);
+                    audit_log('portal.acl_grant', 'portal', $pid, ['type' => $aclType, 'id' => $aclId, 'name' => $aclName, 'user_id' => $grantUser, 'access' => $access]);
+                    portal_redirect($aclBack, 'Permissão salva.');
+                }
+                portal_acl_revoke($pdo, $aclType, $aclId, $grantUser);
+                audit_log('portal.acl_revoke', 'portal', $pid, ['type' => $aclType, 'id' => $aclId, 'name' => $aclName, 'user_id' => $grantUser]);
+                portal_redirect($aclBack, 'Acesso removido.');
 
             /* ----- Notícias ----- */
             case 'save_news':
@@ -798,9 +859,9 @@ if ($page === 'home'):
     $news = $pdo->prepare('SELECT n.*, u.name AS author_name FROM portal_news n LEFT JOIN users u ON u.id = n.author_id WHERE n.portal_id = ? ORDER BY n.created_at DESC, n.id DESC LIMIT 3');
     $news->execute([$pid]);
     $news = $news->fetchAll();
-    $docs = $pdo->prepare('SELECT d.*, l.name AS library_name, u.name AS uploader FROM portal_documents d JOIN portal_libraries l ON l.id = d.library_id LEFT JOIN users u ON u.id = d.uploaded_by WHERE l.portal_id = ? ORDER BY d.created_at DESC, d.id DESC LIMIT 6');
+    $docs = $pdo->prepare('SELECT d.*, l.name AS library_name, u.name AS uploader FROM portal_documents d JOIN portal_libraries l ON l.id = d.library_id LEFT JOIN users u ON u.id = d.uploaded_by WHERE l.portal_id = ? ORDER BY d.created_at DESC, d.id DESC LIMIT 200');
     $docs->execute([$pid]);
-    $docs = $docs->fetchAll();
+    $docs = array_slice(array_values(array_filter($docs->fetchAll(), static fn($d) => portal_acl_can_read_doc($acl, $d))), 0, 6);
     $chat = $pdo->prepare('SELECT m.*, c.name AS channel_name FROM portal_messages m JOIN portal_channels c ON c.id = m.channel_id WHERE c.portal_id = ? ORDER BY m.id DESC LIMIT 6');
     $chat->execute([$pid]);
     $chat = array_reverse($chat->fetchAll());
@@ -886,30 +947,55 @@ if ($page === 'home'):
  * DOCUMENTOS
  * ===================================================================== */
 elseif ($page === 'docs'):
-    $libs = $pdo->prepare('SELECT l.*, (SELECT COUNT(*) FROM portal_documents d WHERE d.library_id = l.id) AS doc_count FROM portal_libraries l WHERE l.portal_id = ? ORDER BY l.id');
+    $libs = $pdo->prepare('SELECT l.* FROM portal_libraries l WHERE l.portal_id = ? ORDER BY l.id');
     $libs->execute([$pid]);
-    $libs = $libs->fetchAll();
-    $lib = $getLibrary((int)($_GET['lib'] ?? 0)) ?? ($libs[0] ?? null);
+    // Só as bibliotecas que a pessoa pode ver (ou por onde passa até algo liberado a ela)
+    $libs = array_values(array_filter($libs->fetchAll(), static fn($l) => portal_acl_can_see_container($acl, (int)$l['id'], null)));
+    // Contagem só dos documentos que a pessoa pode ler
+    $stCnt = $pdo->prepare('SELECT d.id, d.library_id, d.folder_id FROM portal_documents d JOIN portal_libraries l ON l.id = d.library_id WHERE l.portal_id = ?');
+    $stCnt->execute([$pid]);
+    $libDocCount = [];
+    foreach ($stCnt->fetchAll() as $dc) {
+        if (portal_acl_can_read_doc($acl, $dc)) $libDocCount[(int)$dc['library_id']] = ($libDocCount[(int)$dc['library_id']] ?? 0) + 1;
+    }
+    $libVisible = array_column($libs, null, 'id');
+    $lib = $getLibrary((int)($_GET['lib'] ?? 0));
+    if (!$lib || !isset($libVisible[(int)$lib['id']])) $lib = $libs[0] ?? null;
     $folderId = (int)($_GET['folder'] ?? 0) ?: null;
     $folder = $folderId ? $getFolder($folderId) : null;
     if ($folder && $lib && (int)$folder['library_id'] !== (int)$lib['id']) $folder = null;
+    if ($folder && !portal_acl_can_see_container($acl, (int)$folder['library_id'], (int)$folder['id'])) $folder = null;
     $folderId = $folder ? (int)$folder['id'] : null;
     $subfolders = $docs = $allFolders = [];
+    // Pode ler/editar o local aberto (biblioteca ou pasta)?
+    $hereRead = $lib ? portal_acl_can_read($acl, (int)$lib['id'], $folderId) : false;
+    $hereEdit = $lib ? portal_acl_can_edit($acl, (int)$lib['id'], $folderId) : false;
     if ($lib) {
         $st = $pdo->prepare('SELECT * FROM portal_folders WHERE library_id = ? AND ' . ($folderId ? 'parent_id = ?' : 'parent_id IS NULL') . ' ORDER BY name');
         $st->execute($folderId ? [$lib['id'], $folderId] : [$lib['id']]);
-        $subfolders = $st->fetchAll();
+        $subfolders = array_values(array_filter($st->fetchAll(), static fn($f) => portal_acl_can_see_container($acl, (int)$lib['id'], (int)$f['id'])));
         $st = $pdo->prepare('SELECT d.*, u.name AS uploader FROM portal_documents d LEFT JOIN users u ON u.id = d.uploaded_by WHERE d.library_id = ? AND ' . ($folderId ? 'd.folder_id = ?' : 'd.folder_id IS NULL') . ' ORDER BY d.original_name');
         $st->execute($folderId ? [$lib['id'], $folderId] : [$lib['id']]);
-        $docs = $st->fetchAll();
+        $docs = array_values(array_filter($st->fetchAll(), static fn($d) => portal_acl_can_read_doc($acl, $d)));
         $st = $pdo->prepare('SELECT id, parent_id, name FROM portal_folders WHERE library_id = ? ORDER BY name');
         $st->execute([$lib['id']]);
         $allFolders = $st->fetchAll();
     }
+    // Painel de permissões (?perm=tipo:id), só para proprietários
+    $permType = $permId = null;
+    $permObj = null;
+    if ($canManage && preg_match('/^(library|folder|document):(\d+)$/', (string)($_GET['perm'] ?? ''), $pm)) {
+        $permType = $pm[1];
+        $permId = (int)$pm[2];
+        $permObj = match ($permType) { 'library' => $getLibrary($permId), 'folder' => $getFolder($permId), default => $getDoc($permId) };
+    }
+    $permUrl = static fn(string $t, int $i) => $url('docs', array_filter(['lib' => $lib['id'] ?? null, 'folder' => $folderId, 'perm' => $t . ':' . $i]));
+    $lockIcon = static fn(string $t, int $i) => portal_acl_is_restricted($acl, $t, $i) ? ' <span title="Acesso restrito a pessoas escolhidas">🔒</span>' : '';
     // Caminhos completos das pastas (para "Mover para")
     $folderLabels = [];
     $byId = array_column($allFolders, null, 'id');
     foreach ($allFolders as $f) {
+        if (!portal_acl_can_edit($acl, (int)$lib['id'], (int)$f['id'])) continue;
         $parts = [$f['name']]; $p = $f['parent_id']; $g = 0;
         while ($p !== null && isset($byId[$p]) && $g++ < 50) { array_unshift($parts, $byId[$p]['name']); $p = $byId[$p]['parent_id']; }
         $folderLabels[(int)$f['id']] = implode(' / ', $parts);
@@ -924,9 +1010,61 @@ elseif ($page === 'docs'):
 
   <div class="pt-tabs">
     <?php foreach ($libs as $l): ?>
-      <a class="pt-tab<?= $lib && (int)$lib['id'] === (int)$l['id'] ? ' on' : '' ?>" href="<?= e($url('docs', ['lib' => $l['id']])) ?>">📚 <?= e($l['name']) ?> <span class="pt-count"><?= (int)$l['doc_count'] ?></span></a>
+      <a class="pt-tab<?= $lib && (int)$lib['id'] === (int)$l['id'] ? ' on' : '' ?>" href="<?= e($url('docs', ['lib' => $l['id']])) ?>">📚 <?= e($l['name']) ?><?= $lockIcon('library', (int)$l['id']) ?> <span class="pt-count"><?= (int)($libDocCount[(int)$l['id']] ?? 0) ?></span></a>
     <?php endforeach; ?>
   </div>
+
+  <?php if ($permObj):
+    $permName = (string)($permObj['name'] ?? $permObj['original_name'] ?? '');
+    $permRestricted = portal_acl_is_restricted($acl, $permType, $permId);
+    $permGrants = portal_acl_grants_for($pdo, $permType, $permId);
+    $permLabel = ['library' => 'biblioteca', 'folder' => 'pasta', 'document' => 'documento'][$permType];
+    $permCtx = ['lib' => $lib['id'] ?? 0, 'folder' => $folderId ?? 0, 'acl_type' => $permType, 'acl_id' => $permId];
+    $stPm = $pdo->prepare("SELECT u.id, u.name, u.email, m.role FROM portal_members m JOIN users u ON u.id = m.user_id WHERE m.portal_id = ? AND u.active = 1 ORDER BY u.name");
+    $stPm->execute([$pid]);
+    $permMembers = $stPm->fetchAll();
+  ?>
+  <section class="pt-panel" id="permissoes" style="margin-bottom: 18px;">
+    <div class="pt-panel-head"><h2>🔐 Permissões da <?= e($permLabel) ?> "<?= e($permName) ?>"</h2><a href="<?= e($url('docs', array_filter(['lib' => $lib['id'] ?? null, 'folder' => $folderId]))) ?>">Fechar</a></div>
+    <?php if (!$permRestricted): ?>
+      <p class="pt-muted">Este item segue as permissões de onde ele está: proprietários e membros editam, visitantes só leem (ou o que a pasta ou biblioteca acima definir).</p>
+      <form method="post"><?= $hidden('acl_restrict', $permCtx) ?>
+        <label class="pt-small" style="display:block; margin-bottom: 8px;"><input type="checkbox" name="copy_members" value="1" checked> Começar com os membros atuais do site (membro edita, visitante lê); depois você tira quem não deve ter acesso.</label>
+        <button class="sr-btn sr-btn-primary sr-btn-sm">🔒 Restringir o acesso a pessoas escolhidas</button>
+      </form>
+    <?php else: ?>
+      <p class="pt-muted">Acesso restrito: só as pessoas abaixo e os proprietários do site entram neste item e no que está dentro dele (a não ser que algo dentro tenha restrição própria).</p>
+      <div class="pt-table-wrap"><table class="pt-table">
+        <thead><tr><th>Pessoa</th><th>Acesso</th><th></th></tr></thead>
+        <tbody>
+        <?php if (!$permGrants): ?><tr><td colspan="3" class="pt-muted">Ninguém além dos proprietários do site.</td></tr><?php endif; ?>
+        <?php foreach ($permGrants as $g): ?>
+          <tr>
+            <td><?= e((string)($g['name'] ?: $g['email'])) ?></td>
+            <td>
+              <form method="post" style="display:inline;"><?= $hidden('acl_grant', $permCtx + ['user_id' => $g['user_id']]) ?>
+                <select name="access" onchange="this.form.submit()"><option value="read"<?= $g['access'] === 'read' ? ' selected' : '' ?>>Ler</option><option value="edit"<?= $g['access'] === 'edit' ? ' selected' : '' ?>>Editar</option></select>
+              </form>
+            </td>
+            <td class="pt-row-actions"><form method="post" onsubmit="return confirm('Remover o acesso desta pessoa?')"><?= $hidden('acl_revoke', $permCtx + ['user_id' => $g['user_id']]) ?><button title="Remover acesso">✕</button></form></td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody>
+      </table></div>
+      <form method="post" style="display:flex; gap:8px; flex-wrap:wrap; margin-top: 10px; align-items:center;"><?= $hidden('acl_grant', $permCtx) ?>
+        <select name="user_id" class="sr-input" style="flex: 1 1 220px;" required>
+          <option value="">Liberar para…</option>
+          <?php foreach ($permMembers as $m): if ($m['role'] === 'owner') continue; ?><option value="<?= (int)$m['id'] ?>"><?= e((string)($m['name'] ?: $m['email'])) ?></option><?php endforeach; ?>
+        </select>
+        <select name="access" class="sr-input" style="flex: 0 0 120px;"><option value="read">Ler</option><option value="edit">Editar</option></select>
+        <button class="sr-btn sr-btn-primary sr-btn-sm">Liberar</button>
+      </form>
+      <form method="post" style="margin-top: 12px;" onsubmit="return confirm('Voltar a seguir as permissões de onde o item está? A lista acima será apagada.')"><?= $hidden('acl_inherit', $permCtx) ?>
+        <button class="sr-btn sr-btn-secondary sr-btn-sm">↩ Voltar a seguir as permissões de cima</button>
+      </form>
+    <?php endif; ?>
+  </section>
+  <?php endif; ?>
 
   <?php if ($lib): ?>
   <section class="pt-panel">
@@ -935,14 +1073,17 @@ elseif ($page === 'docs'):
         <a href="<?= e($url('docs', ['lib' => $lib['id']])) ?>"><?= e($lib['name']) ?></a>
         <?php foreach ($folderPath($folderId) as $f): ?> <span>›</span> <a href="<?= e($url('docs', ['lib' => $lib['id'], 'folder' => $f['id']])) ?>"><?= e($f['name']) ?></a><?php endforeach; ?>
       </div>
-      <?php if ($canEdit): ?>
+      <?php if ($hereEdit || $canManage): ?>
       <div class="pt-toolbar-actions">
+        <?php if ($hereEdit): ?>
         <form method="post" enctype="multipart/form-data" class="pt-upload">
           <?= $hidden('upload', $ctx) ?>
           <label class="sr-btn sr-btn-primary sr-btn-sm">⬆ Enviar arquivos<input type="file" name="files[]" multiple hidden onchange="this.form.submit()"></label>
         </form>
         <button class="sr-btn sr-btn-secondary sr-btn-sm" onclick="ptPrompt('create_folder', 0, 'Nome da nova pasta', '')">📁 Nova pasta</button>
+        <?php endif; ?>
         <?php if ($canManage): ?>
+          <a class="sr-btn sr-btn-secondary sr-btn-sm" href="<?= e($permUrl($folderId ? 'folder' : 'library', $folderId ?: (int)$lib['id'])) ?>#permissoes">🔐 Permissões <?= $folderId ? 'da pasta' : 'da biblioteca' ?></a>
           <button class="sr-btn sr-btn-secondary sr-btn-sm" onclick="ptPrompt('rename_library', 0, 'Novo nome da biblioteca', <?= e(json_encode($lib['name'])) ?>)">✎ Renomear biblioteca</button>
           <?php if (count($libs) > 1): ?><form method="post" onsubmit="return confirm('Excluir a biblioteca e TODOS os seus documentos?')"><?= $hidden('delete_library', $ctx) ?><button class="sr-btn sr-btn-danger sr-btn-sm">Excluir biblioteca</button></form><?php endif; ?>
         <?php endif; ?>
@@ -952,28 +1093,33 @@ elseif ($page === 'docs'):
 
     <div class="pt-table-wrap">
     <table class="pt-table">
-      <thead><tr><th>Nome</th><th>Modificado</th><th>Por</th><th>Tamanho</th><?php if ($canEdit): ?><th></th><?php endif; ?></tr></thead>
+      <thead><tr><th>Nome</th><th>Modificado</th><th>Por</th><th>Tamanho</th><th></th></tr></thead>
       <tbody>
       <?php if ($folder): ?>
         <tr><td colspan="5"><a href="<?= e($url('docs', ['lib' => $lib['id']] + ($folder['parent_id'] ? ['folder' => $folder['parent_id']] : []))) ?>">⬑ Voltar</a></td></tr>
       <?php endif; ?>
       <?php foreach ($subfolders as $f): ?>
         <tr>
-          <td><a class="pt-file" href="<?= e($url('docs', ['lib' => $lib['id'], 'folder' => $f['id']])) ?>">📁 <?= e($f['name']) ?></a></td>
+          <td><a class="pt-file" href="<?= e($url('docs', ['lib' => $lib['id'], 'folder' => $f['id']])) ?>">📁 <?= e($f['name']) ?></a><?= $lockIcon('folder', (int)$f['id']) ?></td>
           <td><?= e(portal_fmt_date($f['created_at'])) ?></td><td></td><td></td>
-          <?php if ($canEdit): ?><td class="pt-row-actions">
+          <td class="pt-row-actions">
+            <?php if (portal_acl_can_edit($acl, (int)$lib['id'], (int)$f['id'])): ?>
             <button type="button" onclick="ptPrompt('rename_folder', <?= (int)$f['id'] ?>, 'Novo nome da pasta', <?= e(json_encode($f['name'])) ?>)" title="Renomear">✎</button>
             <form method="post" onsubmit="return confirm('Excluir a pasta e tudo que está dentro dela?')"><?= $hidden('delete_folder', $ctx + ['target' => $f['id']]) ?><button title="Excluir">🗑</button></form>
-          </td><?php endif; ?>
+            <?php endif; ?>
+            <?php if ($canManage): ?><a href="<?= e($permUrl('folder', (int)$f['id'])) ?>#permissoes" title="Permissões">🔐</a><?php endif; ?>
+          </td>
         </tr>
       <?php endforeach; ?>
       <?php foreach ($docs as $d): ?>
         <tr>
-          <td><a class="pt-file" href="portal_file.php?doc=<?= (int)$d['id'] ?>"><?= portal_file_icon($d['original_name']) ?> <?= e($d['original_name']) ?></a></td>
+          <td><a class="pt-file" href="portal_file.php?doc=<?= (int)$d['id'] ?>"><?= portal_file_icon($d['original_name']) ?> <?= e($d['original_name']) ?></a><?= $lockIcon('document', (int)$d['id']) ?></td>
           <td><?= e(portal_fmt_date($d['updated_at'] ?: $d['created_at'])) ?></td>
           <td><?= e((string)$d['uploader']) ?></td>
           <td><?= e(portal_human_size((int)$d['file_size'])) ?></td>
-          <?php if ($canEdit): ?><td class="pt-row-actions">
+          <td class="pt-row-actions">
+            <?php if ($canManage): ?><a href="<?= e($permUrl('document', (int)$d['id'])) ?>#permissoes" title="Permissões">🔐</a><?php endif; ?>
+            <?php if (portal_acl_can_edit_doc($acl, $d)): ?>
             <button type="button" onclick="ptPrompt('rename_doc', <?= (int)$d['id'] ?>, 'Novo nome do arquivo', <?= e(json_encode($d['original_name'])) ?>)" title="Renomear">✎</button>
             <form method="post" class="pt-move"><?= $hidden('move_doc', $ctx + ['target' => $d['id']]) ?>
               <select name="dest" onchange="this.form.submit()" title="Mover para">
@@ -983,19 +1129,20 @@ elseif ($page === 'docs'):
               </select>
             </form>
             <form method="post" onsubmit="return confirm('Excluir este documento?')"><?= $hidden('delete_doc', $ctx + ['target' => $d['id']]) ?><button title="Excluir">🗑</button></form>
-          </td><?php endif; ?>
+            <?php endif; ?>
+          </td>
         </tr>
       <?php endforeach; ?>
       <?php if (!$subfolders && !$docs): ?>
-        <tr><td colspan="5" class="pt-muted" style="text-align:center; padding: 30px;">Esta pasta está vazia.<?= $canEdit ? ' Arraste arquivos para cá ou use "Enviar arquivos".' : '' ?></td></tr>
+        <tr><td colspan="5" class="pt-muted" style="text-align:center; padding: 30px;"><?= $hereRead ? 'Esta pasta está vazia.' : 'Nada liberado para você neste local.' ?><?= $hereEdit ? ' Arraste arquivos para cá ou use "Enviar arquivos".' : '' ?></td></tr>
       <?php endif; ?>
       </tbody>
     </table>
     </div>
-    <?php if ($canEdit): ?><p class="pt-muted pt-small" style="margin-top: 10px;">Tamanho máximo por arquivo: <?= e(portal_human_size(portal_effective_upload_limit())) ?>. Você também pode arrastar arquivos para esta área.</p><?php endif; ?>
+    <?php if ($hereEdit): ?><p class="pt-muted pt-small" style="margin-top: 10px;">Tamanho máximo por arquivo: <?= e(portal_human_size(portal_effective_upload_limit())) ?>. Você também pode arrastar arquivos para esta área.</p><?php endif; ?>
   </section>
 
-  <?php if ($canEdit): ?>
+  <?php if ($canEdit || $acl['grants']): // formulários usados pelos botões de editar (o servidor confere a permissão) ?>
   <form method="post" id="ptPromptForm" hidden><?= $hidden('', $ctx) ?><input type="hidden" name="target"><input type="hidden" name="name"></form>
   <form method="post" enctype="multipart/form-data" id="ptDropForm" hidden><?= $hidden('upload', $ctx) ?><input type="file" name="files[]" multiple></form>
   <script>
@@ -1665,9 +1812,10 @@ elseif ($page === 'tasks'):
     $taskWorkflows = $stTaskWfs->fetchAll();
     $taskDocsMap = [];
     if ($allTasks) {
-        $stTD = $pdo->prepare('SELECT td.task_id, d.id, d.original_name, d.file_size FROM portal_task_documents td JOIN portal_documents d ON d.id = td.document_id JOIN portal_tasks t ON t.id = td.task_id WHERE t.portal_id = ? ORDER BY d.id ASC');
+        $stTD = $pdo->prepare('SELECT td.task_id, d.id, d.library_id, d.folder_id, d.original_name, d.file_size FROM portal_task_documents td JOIN portal_documents d ON d.id = td.document_id JOIN portal_tasks t ON t.id = td.task_id WHERE t.portal_id = ? ORDER BY d.id ASC');
         $stTD->execute([$pid]);
         foreach ($stTD->fetchAll() as $td) {
+            if (!portal_acl_can_read_doc($acl, $td)) continue;
             $taskDocsMap[(int)$td['task_id']][] = $td;
         }
     }

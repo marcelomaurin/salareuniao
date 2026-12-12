@@ -12,6 +12,8 @@ declare(strict_types=1);
  * Requer lib/bootstrap.php já carregado.
  */
 
+require_once __DIR__ . '/portal_acl.php';
+
 /* Compatibilidade com lib/db.php (db_is_pgsql) quando lib/db_compat.php não existe */
 if (!function_exists('db_driver')) {
     function db_driver(PDO $pdo): string {
@@ -562,13 +564,17 @@ function portal_delete_folder_tree(PDO $pdo, int $portalId, int $folderId): void
     foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $child) {
         portal_delete_folder_tree($pdo, $portalId, (int)$child);
     }
-    $st = $pdo->prepare('SELECT library_id, stored_name FROM portal_documents WHERE folder_id = ?');
+    $st = $pdo->prepare('SELECT id, library_id, stored_name FROM portal_documents WHERE folder_id = ?');
     $st->execute([$folderId]);
+    $docIds = [];
     foreach ($st->fetchAll() as $d) {
         portal_delete_document($pdo, (int)$d['library_id'], $portalId, (string)$d['stored_name']);
+        $docIds[] = (int)$d['id'];
     }
     $pdo->prepare('DELETE FROM portal_documents WHERE folder_id = ?')->execute([$folderId]);
     $pdo->prepare('DELETE FROM portal_folders WHERE id = ?')->execute([$folderId]);
+    portal_acl_forget($pdo, 'document', $docIds);
+    portal_acl_forget($pdo, 'folder', [$folderId]);
 }
 
 /* ------------------------------------------------------------------ */

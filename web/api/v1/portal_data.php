@@ -15,10 +15,12 @@ if ($slug === '') {
 $st = $pdo->prepare('SELECT * FROM portals WHERE slug = ? AND active = 1 LIMIT 1');
 $st->execute([$slug]);
 $portal = $st->fetch();
-if (!$portal || portal_role($pdo, $u, $portal) === null) {
+$apiRole = $portal ? portal_role($pdo, $u, $portal) : null;
+if (!$portal || $apiRole === null) {
     api_json(['ok' => false, 'error' => 'forbidden'], 403);
 }
 $portalId = (int)$portal['id'];
+$acl = portal_acl_context($pdo, $portalId, $u, $apiRole);
 
 if ($type === 'download_doc') {
     $docId = (int)($_GET['doc_id'] ?? 0);
@@ -26,7 +28,7 @@ if ($type === 'download_doc') {
         api_json(['ok' => false, 'error' => 'doc_id_required'], 422);
     }
     $q = $pdo->prepare('
-        SELECT d.original_name, d.stored_name, d.mime_type, d.library_id, l.portal_id
+        SELECT d.id, d.folder_id, d.original_name, d.stored_name, d.mime_type, d.library_id, l.portal_id
         FROM portal_documents d
         JOIN portal_libraries l ON l.id = d.library_id
         WHERE d.id = ? AND l.portal_id = ?
@@ -34,7 +36,7 @@ if ($type === 'download_doc') {
     ');
     $q->execute([$docId, $portalId]);
     $row = $q->fetch();
-    if (!$row) {
+    if (!$row || !portal_acl_can_read_doc($acl, $row)) {
         api_json(['ok' => false, 'error' => 'doc_not_found'], 404);
     }
     $path = portal_document_path($pdo, (int)$row['library_id'], $portalId, (string)$row['stored_name']);
@@ -103,6 +105,9 @@ try {
     $stLib = $pdo->prepare('SELECT id, name, description FROM portal_libraries WHERE portal_id = ? ORDER BY id ASC');
     $stLib->execute([$portalId]);
     foreach ($stLib->fetchAll() as $r) {
+        if (!portal_acl_can_see_container($acl, (int)$r['id'], null)) {
+            continue;
+        }
         $libs[] = [
             'id'          => (int)$r['id'],
             'name'        => (string)$r['name'],
@@ -119,6 +124,9 @@ try {
     ');
     $stFld->execute([$portalId]);
     foreach ($stFld->fetchAll() as $r) {
+        if (!portal_acl_can_see_container($acl, (int)$r['library_id'], (int)$r['id'])) {
+            continue;
+        }
         $folders[] = [
             'id'         => (int)$r['id'],
             'library_id' => (int)$r['library_id'],
@@ -136,6 +144,9 @@ try {
     ');
     $stDoc->execute([$portalId]);
     foreach ($stDoc->fetchAll() as $r) {
+        if (!portal_acl_can_read_doc($acl, $r)) {
+            continue;
+        }
         $docs[] = [
             'id'            => (int)$r['id'],
             'library_id'    => (int)$r['library_id'],

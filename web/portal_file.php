@@ -13,7 +13,7 @@ $docId = (int)($_GET['doc'] ?? 0);
 $newsId = (int)($_GET['news'] ?? 0);
 $row = null;
 if ($docId) {
-    $st = $pdo->prepare('SELECT d.original_name, d.stored_name, d.mime_type, d.library_id, l.portal_id FROM portal_documents d JOIN portal_libraries l ON l.id = d.library_id WHERE d.id = ?');
+    $st = $pdo->prepare('SELECT d.id, d.folder_id, d.original_name, d.stored_name, d.mime_type, d.library_id, l.portal_id FROM portal_documents d JOIN portal_libraries l ON l.id = d.library_id WHERE d.id = ?');
     $st->execute([$docId]);
     $row = $st->fetch();
 } elseif ($newsId) {
@@ -26,7 +26,13 @@ if (!$row) { http_response_code(404); exit('Arquivo não encontrado.'); }
 $st = $pdo->prepare('SELECT * FROM portals WHERE id = ? AND active = 1');
 $st->execute([(int)$row['portal_id']]);
 $portal = $st->fetch();
-if (!$portal || portal_role($pdo, $user, $portal) === null) { http_response_code(403); exit('Acesso negado.'); }
+$fileRole = $portal ? portal_role($pdo, $user, $portal) : null;
+if (!$portal || $fileRole === null) { http_response_code(403); exit('Acesso negado.'); }
+// Permissão por biblioteca, pasta e documento
+if ($docId && !portal_acl_can_read_doc(portal_acl_context($pdo, (int)$portal['id'], $user, $fileRole), $row)) {
+    http_response_code(403);
+    exit('Acesso negado.');
+}
 
 $path = $docId
     ? portal_document_path($pdo, (int)$row['library_id'], (int)$row['portal_id'], (string)$row['stored_name'])
