@@ -386,3 +386,4 @@ function portal_attach_files_to_task(PDO $pdo, int $pid, int $taskId, array $use
 }
 
 require_once __DIR__ . '/portal_flows.php';
+require_once __DIR__ . '/portal_search.php';

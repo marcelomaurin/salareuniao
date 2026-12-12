@@ -612,6 +612,7 @@ function portal_room_token_for_user(PDO $pdo, array $user, int $roomId): string 
 function portal_nav_items(): array {
     return [
         'home'      => ['🏠', 'Início'],
+        'busca'     => ['🔎', 'Buscar'],
         'docs'      => ['📁', 'Documentos'],
         'lists'     => ['📊', 'Listas'],
         'tasks'     => ['✅', 'Tarefas'],
@@ -671,6 +672,10 @@ function portal_layout_start(string $title, array $user, ?array $portal = null, 
   </div>
   <div class="sr-container pt-layout">
     <nav class="pt-sidenav" aria-label="Navegação do site">
+      <form method="get" action="portal_view.php" role="search" style="margin-bottom:10px">
+        <input type="hidden" name="site" value="<?= e((string)$portal['slug']) ?>"><input type="hidden" name="p" value="busca">
+        <input class="sr-input" type="search" name="q" placeholder="🔎 Buscar no site" value="<?= e($page === 'busca' ? (string)($_GET['q'] ?? '') : '') ?>" aria-label="Buscar no site">
+      </form>
       <?php
         // Contadores: avisos não lidos e aprovações esperando a pessoa
         $navCount = ['avisos' => 0, 'aprovacoes' => 0];

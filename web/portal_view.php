@@ -245,6 +245,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                 }
                 audit_log('portal.upload', 'portal', $pid, ['count' => $okCount, 'new_versions' => $verCount]);
+                portal_search_index_after_response($pid);
                 $msg = trim(($okCount ? $okCount . ' arquivo(s) enviado(s). ' : '') . ($verCount ? $verCount . ' arquivo(s) com o mesmo nome viraram nova versão.' : ''));
                 portal_redirect($back, $msg, implode(' ', $errors));
 
@@ -263,6 +264,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 } catch (Throwable $ex) {
                     portal_redirect($verBack, '', $ex->getMessage());
                 }
+                portal_search_index_after_response($pid);
                 audit_log('portal.doc_new_version', 'portal', $pid, ['document_id' => (int)$d['id'], 'name' => $d['original_name'], 'version' => $no]);
                 if ($evDoc = $getDoc((int)$d['id'])) portal_flow_event($pdo, $portal, $user, 'document_updated', portal_flow_doc_context($pdo, $portal, $evDoc));
                 portal_redirect($verBack, 'Versão ' . $no . ' enviada. A anterior ficou no histórico.');
@@ -285,6 +287,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 } catch (Throwable $ex) {
                     portal_redirect($verBack, '', $ex->getMessage());
                 }
+                portal_search_index_after_response($pid);
                 audit_log('portal.doc_version_restore', 'portal', $pid, ['document_id' => (int)$d['id'], 'name' => $d['original_name'], 'from_version' => $verNo, 'version' => $no]);
                 if ($evDoc = $getDoc((int)$d['id'])) portal_flow_event($pdo, $portal, $user, 'document_updated', portal_flow_doc_context($pdo, $portal, $evDoc));
                 portal_redirect($verBack, 'Versão ' . $verNo . ' restaurada como versão ' . $no . '.');
@@ -2676,6 +2679,60 @@ elseif ($page === 'workflows'):
   </section>
   <?php endif; ?>
 <?php endif; ?>
+
+<?php
+/* =====================================================================
+ * BUSCA
+ * ===================================================================== */
+elseif ($page === 'busca'):
+    $sq = trim((string)($_GET['q'] ?? ''));
+    $sType = array_key_exists((string)($_GET['tipo'] ?? ''), PORTAL_SEARCH_TYPES) ? (string)$_GET['tipo'] : '';
+    $sLib = (int)($_GET['lib'] ?? 0);
+    portal_search_index_pending($pdo, $pid, 2); // documentos ainda sem texto (aos poucos)
+    $sRes = $sq !== '' ? portal_search($pdo, $portal, $user, $role, $acl, $sq, $sType ? [$sType] : [], $sLib) : ['total' => 0, 'groups' => [], 'terms' => []];
+    $stL = $pdo->prepare('SELECT id, name FROM portal_libraries WHERE portal_id = ? ORDER BY name');
+    $stL->execute([$pid]);
+    $sLibs = array_values(array_filter($stL->fetchAll(), static fn($l) => portal_acl_can_see_container($acl, (int)$l['id'], null)));
+    $stP = $pdo->prepare("SELECT COUNT(*) FROM portal_documents d JOIN portal_libraries l ON l.id = d.library_id LEFT JOIN portal_doc_text t ON t.document_id = d.id WHERE l.portal_id = ? AND t.document_id IS NULL");
+    $stP->execute([$pid]);
+    $sPending = (int)$stP->fetchColumn();
+?>
+  <div class="pt-page-head"><div><h1>Buscar</h1><p class="pt-muted">Procura no nome e no conteúdo dos documentos, em pastas, listas, tarefas, notícias e conversas. Ignora acentos e maiúsculas; use "aspas" para frase exata.</p></div></div>
+  <section class="pt-panel">
+    <form method="get" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center">
+      <input type="hidden" name="site" value="<?= e((string)$portal['slug']) ?>"><input type="hidden" name="p" value="busca">
+      <input class="sr-input" type="search" name="q" value="<?= e($sq) ?>" placeholder="O que você procura?" style="flex: 3 1 260px" autofocus>
+      <select class="sr-input" name="tipo" style="flex: 1 1 150px"><option value="">Tudo</option><?php foreach (PORTAL_SEARCH_TYPES as $tk => $tl): ?><option value="<?= $tk ?>"<?= $sType === $tk ? ' selected' : '' ?>><?= e($tl) ?></option><?php endforeach; ?></select>
+      <select class="sr-input" name="lib" style="flex: 1 1 150px"><option value="0">Todas as bibliotecas</option><?php foreach ($sLibs as $l): ?><option value="<?= (int)$l['id'] ?>"<?= $sLib === (int)$l['id'] ? ' selected' : '' ?>><?= e($l['name']) ?></option><?php endforeach; ?></select>
+      <button class="sr-btn sr-btn-primary">Buscar</button>
+    </form>
+    <?php if ($sPending > 0): ?><p class="pt-muted pt-small" style="margin-top:8px">Ainda lendo o conteúdo de <?= $sPending ?> documento(s). Os nomes já entram na busca.</p><?php endif; ?>
+  </section>
+  <?php if ($sq !== ''): ?>
+    <?php if (!$sRes['terms']): ?>
+      <section class="pt-panel"><p class="pt-muted">Digite ao menos 2 letras.</p></section>
+    <?php elseif (!$sRes['total']): ?>
+      <section class="pt-panel"><p class="pt-muted">Nada encontrado para "<?= e($sq) ?>".</p></section>
+    <?php else: ?>
+      <p class="pt-muted" style="margin: 0 0 8px"><?= (int)$sRes['total'] ?> resultado(s) para "<?= e($sq) ?>"</p>
+      <?php foreach ($sRes['groups'] as $gk => $g): ?>
+        <section class="pt-panel">
+          <div class="pt-panel-head"><h2><?= e(PORTAL_SEARCH_TYPES[$gk]) ?> (<?= (int)$g['count'] ?>)</h2><?php if (!$sType && $g['count'] > count($g['items'])): ?><a href="<?= e($url('busca', ['q' => $sq, 'tipo' => $gk, 'lib' => $sLib ?: null])) ?>">Ver todos</a><?php endif; ?></div>
+          <?php foreach ($g['items'] as $r): ?>
+            <div class="pt-item">
+              <div class="pt-item-icon"><?= $r['icon'] ?></div>
+              <div class="pt-item-main">
+                <a class="pt-item-title" href="<?= e($r['url']) ?>"<?= $gk === 'docs' ? ' target="_blank" rel="noopener"' : '' ?>><?= $r['title_html'] ?></a>
+                <div class="pt-muted pt-small"><?= e($r['meta']) ?><?php if (!empty($r['url2'])): ?> · <a href="<?= e($r['url2']) ?>">abrir a pasta</a><?php endif; ?></div>
+                <?php if ($r['snippet'] !== ''): ?><div class="pt-small" style="margin-top:4px"><?= $r['snippet'] ?></div><?php endif; ?>
+              </div>
+            </div>
+          <?php endforeach; ?>
+        </section>
+      <?php endforeach; ?>
+    <?php endif; ?>
+  <?php endif; ?>
+  <style>.pt-main mark{background:#facc15;color:#111;border-radius:3px;padding:0 2px}</style>
 
 <?php
 /* =====================================================================

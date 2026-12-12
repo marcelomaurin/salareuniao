@@ -30,6 +30,10 @@ if ($lock && !flock($lock, LOCK_EX | LOCK_NB)) {
 }
 
 $t = portal_flow_tick($pdo);
+// Busca: indexa o conteúdo de documentos novos ou com versão nova
+$idx = portal_search_index_pending($pdo, null, 20);
+if ((int)date('i') === 0) portal_search_cleanup($pdo);
+if ($idx > 0) echo '[' . date('c') . "] busca: {$idx} documento(s) indexado(s)\n";
 $n = portal_flow_process_queue($pdo, 200, 55);
 if ($n > 0 || array_sum($t) > 0) {
     echo '[' . date('c') . '] fila: ' . $n . ' trabalho(s); agendados: ' . $t['agendados'] . '; datas: ' . $t['datas']
